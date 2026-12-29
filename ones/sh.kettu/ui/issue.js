@@ -1,6 +1,6 @@
 'use strict'
 const host = typeof kettu === 'undefined' ? null : kettu
-const zh = !host || host.locale === 'zh-CN'
+let zh = !host || host.locale === 'zh-CN'
 const tr = (cn, en) => (zh ? cn : en)
 const $ = (sel) => document.querySelector(sel)
 const el = (tag, text = '', cls = '') => {
@@ -20,21 +20,30 @@ let busy = false
 
 const send = (type, args = {}) => host?.postMessage({ type, generation, ...args })
 
-$('#assign-btn').textContent = tr('指派给我', 'Assign to me')
-$('#native').textContent = tr('原生详情', 'Native view')
-$('#reload').title = tr('刷新', 'Refresh')
-$('#desc-heading').textContent = tr('描述', 'Description')
-$('#approval-heading').textContent = tr('审批与状态流转', 'Approval & workflow')
-$('#sync-label').textContent = tr('同步发表为工作项评论（确保评论区留痕）', 'Also post as a work item comment')
-$('#props-heading').textContent = tr('属性', 'Properties')
-$('#related-heading').textContent = tr('关联工作项', 'Related work items')
-$('#attach-heading').textContent = tr('附件（需在 ONES 查看）', 'Attachments (view in ONES)')
-$('#comment-submit').textContent = tr('发送评论', 'Post comment')
-$('#comment-input').placeholder = tr('输入评论内容（Ctrl+Enter 快速发送）', 'Write a comment (Ctrl+Enter to send)')
-$('#approval-comment').placeholder = tr('可选：填写审批或流转意见', 'Optional: add an approval or transition comment')
-$('#tab-overview').textContent = tr('概览与属性', 'Overview')
-$('#tab-approval').textContent = tr('审批与流转', 'Approval')
-$('#tab-comments').textContent = tr('评论', 'Comments')
+function applyLabels() {
+  document.documentElement.lang = zh ? 'zh-CN' : 'en'
+  $('#assign-btn').textContent = tr('指派给我', 'Assign to me')
+  $('#native').textContent = tr('原生详情', 'Native view')
+  $('#reload').title = tr('刷新', 'Refresh')
+  $('#desc-heading').textContent = tr('描述', 'Description')
+  $('#approval-heading').textContent = tr('审批与状态流转', 'Approval & workflow')
+  $('#sync-label').textContent = tr('同步发表为工作项评论（确保评论区留痕）', 'Also post as a work item comment')
+  $('#props-heading').textContent = tr('属性', 'Properties')
+  $('#related-heading').textContent = tr('关联工作项', 'Related work items')
+  $('#attach-heading').textContent = tr('附件（需在 ONES 查看）', 'Attachments (view in ONES)')
+  $('#comment-submit').textContent = tr('发送评论', 'Post comment')
+  $('#comment-input').placeholder = tr('输入评论内容（Ctrl+Enter 快速发送）', 'Write a comment (Ctrl+Enter to send)')
+  $('#approval-comment').placeholder =
+    selectedAction?.intent === 'reject'
+      ? tr('请填写驳回/退回原因', 'Please enter rejection reason')
+      : tr('可选：填写审批或流转意见', 'Optional: add an approval or transition comment')
+  $('#tab-overview').textContent = tr('概览与属性', 'Overview')
+  if (!detail) {
+    $('#tab-approval').textContent = tr('审批与流转', 'Approval')
+    $('#tab-comments').textContent = tr('评论', 'Comments')
+  }
+}
+applyLabels()
 
 function ago(ms) {
   if (!ms) return ''
@@ -49,6 +58,16 @@ function ago(ms) {
   return ''
 }
 
+function highlightCode(codeEl, text) {
+  const tokens = /\/\/.*|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:const|let|var|function|return|if|else|for|while|switch|case|break|continue|class|import|export|async|await|try|catch|true|false|null|undefined|\d+)\b/g
+  let pos = 0
+  for (const m of text.matchAll(tokens)) {
+    const w = m[0]
+    codeEl.append(text.slice(pos, m.index), el('span', w, w.startsWith('/') ? 'comment' : /^["'\d]/.test(w) ? 'literal' : 'kw'))
+    pos = m.index + w.length
+  }
+  codeEl.append(text.slice(pos))
+}
 function renderInline(parent, text) {
   const re = /`([^`]+)`|\*\*([^*]+)\*\*|~~([^~]+)~~|\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g
   let pos = 0
@@ -58,8 +77,10 @@ function renderInline(parent, text) {
     else if (m[2] !== undefined) parent.append(el('strong', m[2]))
     else if (m[3] !== undefined) parent.append(el('del', m[3]))
     else if (m[4] !== undefined && m[5] !== undefined) {
-      const a = el('span', `${m[4]} (${m[5]})`, 'muted')
-      a.title = m[5]
+      const a = el('a', m[4])
+      a.href = m[5]
+      a.target = '_blank'
+      a.rel = 'noopener noreferrer'
       parent.append(a)
     }
     pos = m.index + m[0].length
@@ -82,7 +103,9 @@ function renderMarkdown(container, markdown) {
       const codeLines = []
       for (i++; i < lines.length && !/^```/.test(lines[i].trim()); i++) codeLines.push(lines[i])
       const pre = el('pre')
-      pre.append(el('code', codeLines.join('\n')))
+      const code = el('code')
+      highlightCode(code, codeLines.join('\n'))
+      pre.append(code)
       container.append(pre)
       continue
     }
@@ -92,6 +115,13 @@ function renderMarkdown(container, markdown) {
       const h = el(`h${hm[1].length}`)
       renderInline(h, hm[2])
       container.append(h)
+      continue
+    }
+    if (/^>\s?/.test(line)) {
+      listEl = null
+      const bq = el('blockquote')
+      renderInline(bq, line.replace(/^>\s?/, ''))
+      container.append(bq)
       continue
     }
     const lm = /^\s*(?:[-*+]|\d+\.)\s+(.*)$/.exec(line)
@@ -210,9 +240,11 @@ function renderApproval(d) {
   $('#tab-approval').textContent = tr(`审批与流转 (${list.length})`, `Approval (${list.length})`)
   $('#tab-approval').hidden = !list.length
   if (!d.write || !list.length) {
+    $('#workflow-hint').textContent = ''
     $('#preview-box').hidden = true
     return
   }
+  $('#workflow-hint').textContent = d.status?.name ? tr(`当前：${d.status.name}`, `Current: ${d.status.name}`) : ''
   const ordered = [
     ...list.filter((t) => t.intent === 'approve'),
     ...list.filter((t) => t.intent === 'reject'),
@@ -220,8 +252,10 @@ function renderApproval(d) {
   ]
   for (const t of ordered) {
     const label = t.name && t.endName && t.name !== t.endName ? `${t.name} → ${t.endName}` : t.endName || t.name
-    const cls = t.intent === 'approve' ? 'btn-approve' : t.intent === 'reject' ? 'btn-reject' : ''
+    const isSel = pendingPreview?.transitionId === t.id || selectedAction?.id === t.id
+    const cls = [t.intent === 'approve' ? 'btn-approve' : t.intent === 'reject' ? 'btn-reject' : '', isSel ? 'selected' : ''].filter(Boolean).join(' ')
     const btn = el('button', label, cls)
+    btn.type = 'button'
     btn.dataset.transitionId = t.id
     btn.dataset.intent = t.intent
     btn.disabled = busy
@@ -256,12 +290,12 @@ function renderPreview() {
   box.hidden = false
   const p = pendingPreview
   box.append(
-    el('div', tr(`确认状态变更：${p.fromStatusName} → ${p.toStatusName}（${p.transitionName}）`, `Confirm transition: ${p.fromStatusName} → ${p.toStatusName} (${p.transitionName})`)),
+    el('div', tr(`确认状态变更：${p.fromStatusName} → ${p.toStatusName}（${p.transitionName}）`, `Confirm transition: ${p.fromStatusName} → ${p.toStatusName} (${p.transitionName})`), 'flow'),
   )
   if (p.comment) {
-    box.append(el('div', tr(`审批意见：${p.comment}`, `Comment: ${p.comment}`), 'muted'))
+    box.append(el('div', p.comment, 'preview-text'))
   } else if (p.intent === 'reject') {
-    box.append(el('div', tr('提示：未填写驳回意见，建议在上方补充后再确认。', 'Tip: no rejection reason entered.'), 'muted'))
+    box.append(el('div', tr('提示：未填写驳回意见，建议在上方补充后重新点击动作按钮。', 'Tip: no rejection reason entered. Add one above and click the action again.'), 'muted'))
   }
   const row = el('div', '', 'bar')
   const okCls = p.intent === 'approve' ? 'btn-approve' : p.intent === 'reject' ? 'btn-reject' : 'primary'
@@ -321,6 +355,7 @@ function renderAll(d) {
 function receive(event, value) {
   if (event === 'detail') {
     busy = false
+    selectedAction = null
     pendingPreview = null
     $('#error').textContent = ''
     renderAll(value)
@@ -347,12 +382,14 @@ function receive(event, value) {
   }
   if (event === 'discarded') {
     busy = false
+    selectedAction = null
     pendingPreview = null
     if (detail) renderApproval(detail)
     return
   }
   if (event === 'drift') {
     busy = false
+    selectedAction = null
     pendingPreview = null
     $('#warning').textContent = value?.message || ''
     if (value?.detail) renderAll(value.detail)
@@ -360,6 +397,7 @@ function receive(event, value) {
   }
   if (event === 'transitioned') {
     busy = false
+    selectedAction = null
     pendingPreview = null
     $('#error').textContent = ''
     $('#notice').textContent = value?.notice || ''
@@ -436,9 +474,23 @@ for (const btn of document.querySelectorAll('#narrow-nav button')) {
 function theme({ mode }) {
   document.documentElement.classList.toggle('dark', mode === 'dark')
 }
+function invalidatePreview() {
+  if (!pendingPreview) return
+  const ticket = pendingPreview.ticket
+  pendingPreview = null
+  send('discard-transition', { ticket })
+  if (detail) renderApproval(detail)
+}
+$('#approval-comment').oninput = invalidatePreview
+$('#sync-comment').onchange = invalidatePreview
 if (host) {
   theme(host.theme)
   host.onTheme(theme)
+  host.onLocale?.((loc) => {
+    zh = loc === 'zh-CN'
+    applyLabels()
+    if (detail) renderAll(detail)
+  })
   host.onMessage((m) => {
     if (m.generation !== generation) return
     const text = (parts.get(m.event) || '') + m.part

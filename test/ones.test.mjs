@@ -609,3 +609,26 @@ test('speaks Chinese where the interface does, and opens from the sidebar', asyn
   const fresh = await view(ones({ settings: { server: '' } }), 'ones', {}, 'zh-CN')
   assert.deepEqual(fresh, { blocks: [{ type: 'empty', icon: 'list', title: '连接你的 ONES', description: '在插件设置里填写 ONES 的地址和 API 密钥。' }] })
 })
+
+test('handles microsecond timestamps, strips doctype html, hides unresolved 16-char UUIDs, and serves native fallbacks', async () => {
+  const micro = 1799000000000000
+  const dirty = issue(12, {
+    createTime: micro,
+    serverUpdateStamp: micro,
+    description: '<!doctype html><html><body><p>Clean body</p></body></html>',
+    fieldValues: [
+      { fieldID: 'field999', type: 1, value: 'opt000001' },
+      { fieldID: '7oei8xa2', type: 1, value: '8C2GVyS5RCNuJHx8' },
+    ],
+  })
+  const plugin = ones({ fetch: fake({ issues: [dirty] }).answer })
+  const agent = await plugin.tool('read_issue', { issue: 'SHOP-12' }, here)
+  assert.match(agent, new RegExp(`Created: ${day(1799000000)}`))
+  assert.ok(!agent.toLowerCase().includes('doctype'))
+  assert.ok(!agent.includes('8C2GVyS5RCNuJHx8'))
+  assert.match(agent, /Clean body/)
+  const nativeBoard = await view(plugin, 'ones-native')
+  assert.ok(nativeBoard.blocks.some((b) => b.type === 'tabs'))
+  const nativeIssue = await view(plugin, 'issue-native', { id: 'SHOP-12' })
+  assert.equal(nativeIssue.blocks[0].text, 'The total is wrong')
+})

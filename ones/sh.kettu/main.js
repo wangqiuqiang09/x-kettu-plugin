@@ -1957,6 +1957,13 @@ async function runTransition({ id, transitionId, transitionName = '', comment = 
   return { moved, commentFailed }
 }
 
+/** Saves the picked ONES project for the open Kettu project. @param {string} row @param {ViewContext | undefined} context */
+async function savePick(row, context) {
+  const open = placeOf(context)?.project
+  const others = Object.entries(await picks()).filter(([name]) => name !== open && name !== 'last')
+  await kettu.call('storage.set', 'projects', Object.fromEntries([...others.slice(-198), ...(open ? [[open, row]] : []), ['last', row]]))
+}
+
 /** @param {ViewActionRequest} request @returns {Promise<ViewActionResult>} */
 async function act({ view, action, row = '', params, values = {}, context, locale }) {
   const say = words(locale)
@@ -1967,10 +1974,7 @@ async function act({ view, action, row = '', params, values = {}, context, local
   }
   if (action === 'use') {
     if (!LONG_ID.test(row)) return { error: say('noProject') }
-    // In the sidebar no project of Kettu is open that it could be kept for.
-    const open = placeOf(context)?.project
-    const others = Object.entries(await picks()).filter(([name]) => name !== open && name !== 'last')
-    await kettu.call('storage.set', 'projects', Object.fromEntries([...others.slice(-198), ...(open ? [[open, row]] : []), ['last', row]]))
+    await savePick(row, context)
     return { open: { view: 'ones', params: { project: row } } }
   }
   if (action === 'create') {
@@ -2046,6 +2050,7 @@ function boardItemOf(issue, spot, meId, locale) {
     statusId: issue.status?.id ?? '',
     statusName: clip(issue.status?.name || (locale === 'zh-CN' ? '未知' : 'Unknown'), 40),
     stage,
+    approvalStatus: APPROVAL_STATUS.test(String(issue.status?.name ?? '')),
     mineGroup: mineGroupOf(issue),
     priority: clip(issue.priority?.name ?? '', 40),
     priorityRank: priorityRankOf(issue.priority?.name),
@@ -2067,13 +2072,13 @@ async function boardPayload({ projectId, context, locale }) {
   const say = words(locale)
   if (!(await setting('server'))) return { configured: false, title: say('setUp'), description: say('setUpText') }
   const place = placeOf(context) ?? (await recentPlace())
-  const [{ branch, hit, project: own }, token, picked, spot, meId] = await Promise.all([
+  const [{ branch, hit, project: own }, token, picked, spot] = await Promise.all([
     here(place),
     readToken(),
     picks(),
     home(),
-    me().catch(() => null),
   ])
+  const meId = token ? await me().catch(() => null) : null
   const chosenId = LONG_ID.test(projectId ?? '') ? /** @type {string} */ (projectId) : own?.id ?? picked.last ?? ''
   const skipped = () => Promise.resolve(null)
   const asked = await Promise.allSettled([
@@ -2104,7 +2109,10 @@ async function boardPayload({ projectId, context, locale }) {
     branch: branch ? clip(branch, 80) : '',
     branchIssue: branchRes.status === 'fulfilled' && branchRes.value ? boardItemOf(branchRes.value, spot, meId, locale) : null,
     project: project ? { id: project.id, name: clip(project.name, 80), identifier: project.identifier ?? '' } : null,
-    projects: known.map((one) => ({ id: one.id, name: clip(one.name, 80), identifier: one.identifier ?? '', archived: Boolean(one.isArchive) })),
+    projects: known
+      .slice()
+      .sort((a, b) => Number(Boolean(a.isArchive)) - Number(Boolean(b.isArchive)))
+      .map((one) => ({ id: one.id, name: clip(one.name, 80), identifier: one.identifier ?? '', archived: Boolean(one.isArchive) })),
     sprint: sprint ? { id: sprint.id, name: clip(sprint.name, 60), startDate: dayOf(sprint.startDate), endDate: dayOf(sprint.endDate) } : null,
     mine: mineList.slice().sort(sortUpdated).map((one) => boardItemOf(one, spot, meId, locale)),
     items: rawItems.slice().sort(sortUpdated).map((one) => boardItemOf(one, spot, meId, locale)),
@@ -2187,7 +2195,7 @@ async function detailPayload(id, context, locale) {
       name: clip(issue.status?.name || (locale === 'zh-CN' ? '未知' : 'Unknown'), 40),
       category: issue.status?.category ?? '',
       stage: stageOf(issue.status),
-      isApproval: classifyIssue(issue) === 'approvals',
+      isApproval: APPROVAL_STATUS.test(String(issue.status?.name ?? '')) || classifyIssue(issue) === 'approvals',
     },
     priority: clip(issue.priority?.name ?? '', 40),
     severity: clip(String(issue.severityLevel?.value ?? issue.severityLevel?.name ?? ''), 40),
@@ -2266,9 +2274,7 @@ async function handleBoardMessage({ frame, state, m, params, context, locale }) 
   if (type === 'select-project') {
     const row = String(m.project ?? '')
     if (!LONG_ID.test(row)) throw new Error(words(locale)('noProject'))
-    const open = placeOf(context)?.project
-    const others = Object.entries(await picks()).filter(([name]) => name !== open && name !== 'last')
-    await kettu.call('storage.set', 'projects', Object.fromEntries([...others.slice(-198), ...(open ? [[open, row]] : []), ['last', row]]))
+    await savePick(row, context)
     const data = await boardPayload({ projectId: row, context, locale })
     state.projectId = data.configured ? data.project?.id : undefined
     state.url = data.configured ? data.webUrl : undefined

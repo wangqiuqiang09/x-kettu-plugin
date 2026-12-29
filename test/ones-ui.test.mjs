@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { test } from 'node:test'
 import { load } from '../test-support/load.mjs'
+
+const ROOT = path.resolve(import.meta.dirname, '..')
 
 const HOST = 'https://northwind.ones.ai'
 const TEAM = '2oF4mAeA'
@@ -305,4 +309,17 @@ test('native issue fallback supports approval form with comment and stale genera
   const mark = plugin.posted.length
   await sendMsg(plugin, 'ones', 'f-stale', { type: 'load', generation: 1 })
   assert.equal(plugin.posted.length, mark)
+})
+
+test('custom UI assets align with GitLab theme tokens, support locale/theme hooks, and avoid innerHTML', () => {
+  const css = readFileSync(path.join(ROOT, 'ones/sh.kettu/ui/ones.css'), 'utf8')
+  for (const token of ['--paper:', '--ink:', '--muted:', '--edge:', '--soft:', '--blue:', '--range:', '--green:', '--red:', '--amber:', '--purple:', '--add:', '--del:', '--key:', '--str:', ':root.dark', '@media (max-width: 720px)']) {
+    assert.ok(css.includes(token), `missing CSS token/rule ${token}`)
+  }
+  for (const file of ['board.js', 'issue.js']) {
+    const js = readFileSync(path.join(ROOT, 'ones/sh.kettu/ui', file), 'utf8')
+    assert.ok(!js.includes('innerHTML'), `${file} must not use innerHTML`)
+    assert.ok(js.includes('onTheme'), `${file} must listen to theme changes`)
+    assert.ok(js.includes('onLocale'), `${file} must listen to locale changes`)
+  }
 })

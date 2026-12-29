@@ -1,6 +1,6 @@
 'use strict'
 const host = typeof kettu === 'undefined' ? null : kettu
-const zh = !host || host.locale === 'zh-CN'
+let zh = !host || host.locale === 'zh-CN'
 const tr = (cn, en) => (zh ? cn : en)
 const $ = (sel) => document.querySelector(sel)
 const el = (tag, text = '', cls = '') => {
@@ -34,23 +34,28 @@ const TABS = [
   { id: 'all', icon: 'folder', cn: '全部', en: 'All' },
 ]
 
-$('#new-btn').textContent = tr('+ 新建工作项', '+ New work item')
-$('#native').textContent = tr('原生视图', 'Native view')
-$('#reload').title = tr('刷新', 'Refresh')
-$('#search').placeholder = tr('搜索编号/标题/负责人（回车查服务端）', 'Filter or press Enter to search ONES')
-$('#clear-search').textContent = tr('清除搜索', 'Clear search')
-$('#mine-only').textContent = tr('仅看我负责', 'Assigned to me')
-
 const sortSelect = $('#sort')
-for (const [val, cn, en] of [
-  ['updated', '最近更新', 'Recently updated'],
-  ['priority', '优先级', 'Priority'],
-  ['due', '截止日期', 'Due date'],
-]) {
-  const opt = el('option', tr(cn, en))
-  opt.value = val
-  sortSelect.append(opt)
+function applyLabels() {
+  document.documentElement.lang = zh ? 'zh-CN' : 'en'
+  $('#new-btn').textContent = tr('+ 新建工作项', '+ New work item')
+  $('#native').textContent = tr('原生视图', 'Native view')
+  $('#reload').title = tr('刷新', 'Refresh')
+  $('#search').placeholder = tr('搜索编号/标题/负责人（回车查服务端）', 'Filter or press Enter to search ONES')
+  $('#clear-search').textContent = tr('清除搜索', 'Clear search')
+  $('#mine-only').textContent = tr('仅看我负责', 'Assigned to me')
+  sortSelect.replaceChildren()
+  for (const [val, cn, en] of [
+    ['updated', '最近更新', 'Recently updated'],
+    ['priority', '优先级', 'Priority'],
+    ['due', '截止日期', 'Due date'],
+  ]) {
+    const opt = el('option', tr(cn, en))
+    opt.value = val
+    if (sortBy === val) opt.selected = true
+    sortSelect.append(opt)
+  }
 }
+applyLabels()
 
 function ago(ms) {
   if (!ms) return ''
@@ -109,6 +114,7 @@ function renderScopeButtons() {
 function renderProjects() {
   const sel = $('#project')
   sel.replaceChildren()
+  $('#state').textContent = state?.project?.identifier || 'ONES'
   if (!state?.configured || !state.projects?.length) {
     sel.hidden = true
     return
@@ -190,14 +196,21 @@ function renderTabs() {
 
 function pillTone(item) {
   if (item.stage === 'done') return 'success'
-  if (item.category === 'approvals') return 'warn'
+  if (item.approvalStatus || item.category === 'approvals') return 'warn'
   if (item.stage === 'doing') return 'info'
+  return 'neutral'
+}
+function typeTone(item) {
+  if (item.category === 'bugs') return 'danger'
+  if (item.category === 'approvals') return 'warn'
+  if (item.category === 'others') return 'purple'
   return 'neutral'
 }
 function renderRow(item) {
   const row = el('div', '', 'issue-row')
   row.dataset.id = item.id
   row.tabIndex = 0
+  row.setAttribute('role', 'button')
   row.onclick = () => send('open-issue', { id: item.id })
   row.onkeydown = (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
@@ -210,7 +223,7 @@ function renderRow(item) {
   top.append(el('span', ICONS[item.icon] || '•'), el('span', item.key, 'key-pill'), el('span', item.title, 'issue-title'))
   const meta = el('div', '', 'issue-meta')
   meta.append(el('span', item.statusName, `pill ${pillTone(item)}`))
-  if (item.type) meta.append(el('span', item.type, 'pill neutral'))
+  if (item.type) meta.append(el('span', item.type, `pill ${typeTone(item)}`))
   if (item.priority) {
     const pTone = item.priorityRank >= 3 ? 'danger' : item.priorityRank === 2 ? 'warn' : 'neutral'
     meta.append(el('span', item.priority, `pill ${pTone}`))
@@ -220,16 +233,21 @@ function renderRow(item) {
     meta.append(el('span', tr(`逾期 ${item.dueDate}`, `Overdue ${item.dueDate}`), 'pill danger'))
   }
   if (activeTab === 'mine' && item.projectName) meta.append(el('span', item.projectName))
-  meta.append(el('span', item.assigneeName || tr('未分配', 'Nobody')))
-  if (item.updatedAt) meta.append(el('span', ago(item.updatedAt)))
   main.append(top, meta)
+  const right = el('div', '', 'task-right')
+  right.append(el('span', item.assigneeName || tr('未分配', 'Nobody'), 'task-assignee'))
+  if (item.updatedAt) right.append(el('span', ago(item.updatedAt), 'ago'))
+  const actions = el('div', '', 'row-actions')
   const startBtn = el('button', tr('新建会话', 'Session'))
+  startBtn.type = 'button'
   startBtn.title = tr('用此工作项新建会话', 'Start a session on this work item')
   startBtn.onclick = (e) => {
     e.stopPropagation()
     send('start-session', { id: item.id })
   }
-  row.append(main, startBtn)
+  actions.append(startBtn)
+  right.append(actions)
+  row.append(main, right)
   return row
 }
 
@@ -300,6 +318,24 @@ function renderList() {
     const empty = el('div', '', 'empty-state')
     empty.append(el('h2', searching ? tr('正在搜索…', 'Searching…') : tr('暂无匹配的工作项', 'No matching work items')))
     if (!state?.project && !isMineTab) empty.append(el('p', tr('请先在顶部下拉框选择一个项目。', 'Pick a project from the dropdown above.')))
+    else if ($('#search').value || subtype || mineOnly || scope !== 'open' || serverSearch) {
+      const reset = el('button', tr('重置筛选', 'Reset filters'))
+      reset.type = 'button'
+      reset.onclick = () => {
+        $('#search').value = ''
+        subtype = ''
+        mineOnly = false
+        scope = 'open'
+        serverSearch = null
+        $('#clear-search').hidden = true
+        renderScopeButtons()
+        renderTabs()
+        renderList()
+      }
+      const actions = el('div', '', 'actions')
+      actions.append(reset)
+      empty.append(actions)
+    }
     listEl.append(empty)
     return
   }
@@ -312,11 +348,15 @@ function renderList() {
       const groupItems = filtered.filter((one) => one.mineGroup === grp)
       if (!groupItems.length) continue
       listEl.append(el('div', `${tr(cn, en)} (${groupItems.length})`, 'group-title'))
-      for (const one of groupItems) listEl.append(renderRow(one))
+      const box = el('div', '', 'task-list')
+      for (const one of groupItems) box.append(renderRow(one))
+      listEl.append(box)
     }
     return
   }
-  for (const one of filtered) listEl.append(renderRow(one))
+  const box = el('div', '', 'task-list')
+  for (const one of filtered) box.append(renderRow(one))
+  listEl.append(box)
 }
 function receive(event, value) {
   if (event === 'board') {
@@ -417,6 +457,17 @@ function theme({ mode }) {
 if (host) {
   theme(host.theme)
   host.onTheme(theme)
+  host.onLocale?.((loc) => {
+    zh = loc === 'zh-CN'
+    applyLabels()
+    if (state?.configured) {
+      renderProjects()
+      renderBranch()
+      renderScopeButtons()
+      renderTabs()
+      renderList()
+    }
+  })
   host.onMessage((m) => {
     if (m.generation !== generation) return
     const text = (parts.get(m.event) || '') + m.part
