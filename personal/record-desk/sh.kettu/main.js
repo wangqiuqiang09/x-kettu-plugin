@@ -18,8 +18,16 @@ kettu.on("ui.message", async ({ frame, message }) => {
     if (
       !article &&
       (op !== "get" ||
-        !/^https:\/\/(?:hacker-news\.firebaseio\.com|www\.ithome\.com|m\.aitntnews\.com|hot\.xhja\.cn|t\.me|finance\.eastmoney\.com|finance\.sina\.com\.cn|aihot\.news)\//.test(
-          key,
+        !(
+          /^https:\/\/(?:hacker-news\.firebaseio\.com|www\.ithome\.com|m\.aitntnews\.com|hot\.xhja\.cn|t\.me|finance\.eastmoney\.com|finance\.sina\.com\.cn|aihot\.news)\//.test(
+            key,
+          ) ||
+          /^https:\/\/www\.cninfo\.com\.cn\/new\/data\/(szse|hke)_stock\.json$/.test(
+            key,
+          ) ||
+          /^https:\/\/raw\.githubusercontent\.com\/irachex\/open-stock-data\/main\/symbols\/(AMEX|NYSE|NASDAQ)\.csv$/.test(
+            key,
+          )
         ))
     )
       throw Error("无效资讯来源");

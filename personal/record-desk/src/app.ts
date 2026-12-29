@@ -319,6 +319,8 @@ function openLink(url: string) {
 function jump(tab: number) {
   state.tab = tab;
   detail = false;
+  stockEditing = false;
+  stockChoice = -1;
   notice = "";
   paused = false;
   if (tab !== 1) historyDay = "";
@@ -369,7 +371,7 @@ function render() {
   let cols = sql?.cols.length ? sql.cols : fields;
   if (term)
     cols = stocks
-      ? ["code", "price", "percent", "quoted_at"]
+      ? ["code", "name", "price", "percent", "quoted_at"]
       : ["published_at", "source", "title"];
   let rows: Row[] = stocks
     ? state.stocks.map((r: Row) => ({ ...r, uid: r.id }))
@@ -479,7 +481,9 @@ function render() {
     option(views, views[state.mode]) +
     "</select>" +
     (db ? "<strong>local / " + table + "</strong>" : "") +
-    '<input id="search" placeholder="搜索" value="' +
+    '<input id="search" placeholder="' +
+    (stocks ? "名称或代码 · 回车添加" : "搜索") +
+    '" value="' +
     esc(f.search) +
     '"><select id="source">' +
     option(
@@ -543,7 +547,7 @@ function render() {
           ? '<div class="line">AIHOT 收录的 X 动态</div>'
           : "") +
     (stocks
-      ? '<form><select id="market">' +
+      ? '<form autocomplete="off"><select id="market" aria-label="添加市场"><option value="">自动识别</option>' +
         option(["A", "HK", "US"], f.market) +
         "</select>" +
         ["code", "name", "group"]
@@ -552,7 +556,7 @@ function render() {
               '<input id="' +
               k +
               '" placeholder="' +
-              labels[k] +
+              (k === "name" ? "名称或拼音首字母" : labels[k]) +
               '" value="' +
               esc(f[k] || "") +
               '">',
@@ -562,7 +566,7 @@ function render() {
         btn("remove", "移除") +
         btn("undo", "撤销") +
         btn("grouping", "移入分组") +
-        '<label>导入 CSV<input id="csv" type="file" accept=".csv"></label></form>'
+        '<label>导入 CSV<input id="csv" type="file" accept=".csv"></label></form><div id="stockMatches" aria-label="股票候选"></div>'
       : "") +
     '<div id="hn-status">' +
     active()
@@ -570,7 +574,11 @@ function render() {
       .map(hnStatus)
       .join("") +
     "</div>" +
-    '<div id="notice">' +
+    '<div id="notice" role="status" class="' +
+    (stocks && /^已(添加|在自选|恢复|移除)/.test(notice)
+      ? "stock-result"
+      : "") +
+    '">' +
     esc(notice) +
     '</div><div class="results"><div id="grid" tabindex="0" data-key="' +
     state.mode +
@@ -623,7 +631,7 @@ function render() {
         (status.some((k) => loading.has(k))
           ? "正在读取…"
           : stocks
-            ? "暂无匹配记录。CSV 表头示例　市场,代码,名称,币种,价格,前收,报价时间,成交额,成交量"
+            ? "输入名称或代码，按回车添加或选择候选股票。CSV 表头示例　市场,代码,名称,币种,价格,前收,报价时间,成交额,成交量"
             : "暂无匹配记录") +
         "</p>"
       : "") +
@@ -813,8 +821,15 @@ function render() {
       f[id] = s;
       update();
     });
-  $("search").oninput = () => {
+  $("search").oninput = (e) => {
+    if ((e as InputEvent).isComposing) return;
     f.search = $("search").value;
+    if (stocks) {
+      f.code = f.name = "";
+      notice = "";
+      stockEditing = true;
+      stockChoice = -1;
+    }
     update();
   };
   click("reset", reset);
@@ -881,38 +896,108 @@ function render() {
   });
   click("discuss", () => openLink(selected.discussion));
   if (stocks) {
+    loadDirectories();
     root.querySelector("form")!.onsubmit = (e) => e.preventDefault();
     for (const k of ["market", "code", "name", "group"])
-      $(k).oninput = () => (f[k] = $(k).value);
-    click("add", () => {
+      $(k).oninput = (e) => {
+        f[k] = $(k).value;
+        if (k === "group" || (e as InputEvent).isComposing) return;
+        notice = $("notice").textContent = "";
+        stockChoice = -1;
+        stockEditing = true;
+        showStockMatches();
+      };
+    showStockMatches();
+    function addStock(choice: SymbolInfo | undefined) {
       try {
-        const q = stock(
-          $("market").value,
-          $("code").value,
-          $("name").value,
-          $("group").value,
-        );
-        if (state.stocks.some((r: Row) => r.id === q.id))
-          throw Error("代码已存在");
-        state.stocks.push(q);
+        stockEditing = true;
+        const q = resolveStock(choice);
+        const existing = state.stocks.find((r: Row) => r.id === q.id);
+        if (!existing) state.stocks.push(q);
+        else if (!existing.name && q.name) existing.name = q.name;
         f.uid = q.id;
-        f.code = f.name = notice = "";
+        f.code = f.name = f.search = "";
+        f.source = "全部市场";
+        f.status = "全部状态";
+        f.col = 0;
+        if (f.sql && f.draft === f.sql) delete f.draft;
+        delete f.sql;
+        detail = false;
+        stockEditing = false;
+        stockChoice = -1;
+        notice =
+          (existing ? "已在自选股中 · " : "已添加 · ") +
+          q.market +
+          " " +
+          q.code +
+          " " +
+          (existing?.name || q.name);
         update();
+        $("grid").scrollLeft = 0;
+        document
+          .querySelector("tr.selected")
+          ?.scrollIntoView({ block: "nearest" });
       } catch (e) {
-        fail(e);
+        fail(e instanceof Error ? e.message : e);
       }
-    });
+    }
+    function chosenStock() {
+      const entry = $("stockMatches").querySelector<HTMLElement>("button.on");
+      return entry
+        ? names.get(entry.dataset.market + ":" + entry.dataset.code)
+        : undefined;
+    }
+    click("add", () => addStock(chosenStock()));
+    $("stockMatches").onclick = (e) => {
+      const target = (e.target as HTMLElement).closest("button");
+      if (!target) return;
+      if (target.id === "retrySymbols") {
+        directoryTime = 0;
+        loadDirectories();
+        showStockMatches();
+        return;
+      }
+      addStock(names.get(target.dataset.market + ":" + target.dataset.code));
+    };
+    for (const id of ["code", "name", "search", "group"]) {
+      $(id).onkeydown = (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === "Enter") {
+          e.preventDefault();
+          addStock(chosenStock());
+        } else if (e.key === "Escape") {
+          stockEditing = false;
+          stockChoice = -1;
+          showStockMatches();
+        } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          const n =
+            $("stockMatches").querySelectorAll("button[data-code]").length;
+          if (!n) return;
+          e.preventDefault();
+          if (stockChoice < 0 && e.key === "ArrowUp") stockChoice = 0;
+          stockChoice =
+            (stockChoice + (e.key === "ArrowDown" ? 1 : -1) + n) % n;
+          showStockMatches();
+          $("stockMatches")
+            .querySelector(".on")
+            ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
+      };
+    }
     click("remove", () => {
       if (selected) {
         const i = state.stocks.findIndex((r: Row) => r.id === selected.id);
         removed = { i, row: state.stocks.splice(i, 1)[0] };
         delete f.uid;
+        notice = "已移除 · " + selected.code;
         update();
       }
     });
     click("undo", () => {
       if (removed && !state.stocks.some((r: Row) => r.id === removed!.row.id)) {
         state.stocks.splice(removed.i, 0, removed.row);
+        f.uid = removed.row.id;
+        notice = "已恢复 · " + removed.row.code;
         removed = undefined;
         update();
       }

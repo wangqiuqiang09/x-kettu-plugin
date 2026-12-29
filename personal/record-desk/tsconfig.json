@@ -6,5 +6,11 @@
     "outFile": "sh.kettu/ui/app.js",
     "types": []
   },
-  "files": ["src/data.ts", "src/reader.ts", "src/transport.ts", "src/app.ts"]
+  "files": [
+    "src/data.ts",
+    "src/reader.ts",
+    "src/symbols.ts",
+    "src/transport.ts",
+    "src/app.ts"
+  ]
 }

@@ -45,6 +45,31 @@ header,
 form {
   flex-wrap: wrap;
 }
+#stockMatches:not(:empty) {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  overflow-x: auto;
+  white-space: nowrap;
+  background: var(--bar);
+  border-bottom: 1px solid var(--line);
+}
+#stockMatches button {
+  flex: none;
+  max-width: 260px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+#add {
+  color: var(--accent);
+  border-color: currentColor;
+}
+#name,
+form #code {
+  min-width: 125px;
+}
 footer {
   border-top: 1px solid var(--line);
   font-size: 12px;
@@ -268,6 +293,9 @@ p {
 #notice:not(:empty) {
   padding: 5px 10px;
   color: #bc5420;
+}
+#notice.stock-result {
+  color: var(--accent);
 }
 .sheet {
   --bar: #f3f5f4;

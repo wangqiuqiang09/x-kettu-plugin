@@ -1,17 +1,17 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "record-desk",
-  "displayName": "WORK-STUDY",
-  "version": "0.1.4",
+  "displayName": "Work",
+  "version": "0.1.5",
   "description": "Read public feeds and articles on demand and manage a local watchlist.",
   "extensions": {
     "sh.kettu": {
       "format": 1,
       "api": 1,
-      "title": "WORK-STUDY",
+      "title": "Work",
       "description": {
-        "en": "Refresh public feeds. Load public articles without sign-in when you open a row. Stocks stay local.",
-        "zh-CN": "刷新公开资讯。打开新闻详情时匿名读取公网原文，可用浏览器打开来源。自选股仅保存在本机。"
+        "en": "Read public news and download stock directories. Stock searches and watchlists stay local.",
+        "zh-CN": "按需读取公开原文，下载股票名录。股票搜索和自选股数据仅保存在本机。"
       },
       "script": "./sh.kettu/main.js",
       "permissions": [
@@ -22,7 +22,7 @@
         {
           "id": "desk",
           "kind": "custom",
-          "title": "WORK-STUDY",
+          "title": "Work",
           "icon": "list",
           "pane": true,
           "entry": "./sh.kettu/ui/index.html",
@@ -41,7 +41,7 @@
       "actions": [
         {
           "id": "open",
-          "title": "WORK-STUDY",
+          "title": "Work",
           "icon": "list"
         }
       ],
@@ -50,7 +50,7 @@
           "slot": "sidebar.page",
           "id": "desk",
           "view": "desk",
-          "title": "WORK-STUDY",
+          "title": "Work",
           "icon": "list"
         }
       ],

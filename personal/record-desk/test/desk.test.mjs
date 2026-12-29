@@ -82,6 +82,8 @@ test("真实来源、工作表和本地行情", async (t) => {
       "\n" +
       (await read("src/reader.ts")) +
       "\n" +
+      (await read("src/symbols.ts")) +
+      "\n" +
       (await read("src/app.ts")),
     { target: ts.ScriptTarget.ES2022 },
   );
