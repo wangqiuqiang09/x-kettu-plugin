@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "ones",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "ONES work items beside your sessions and for agents",
   "author": {
     "name": "wangqiuqiang09",
