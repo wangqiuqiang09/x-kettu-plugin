@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "none",
+    "strict": true,
+    "outFile": "sh.kettu/ui/app.js",
+    "types": []
+  },
+  "files": ["src/data.ts", "src/transport.ts", "src/app.ts"]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "record-desk",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc -p tsconfig.json --noEmit && tsc --allowJs --checkJs --strict --noEmit --target es2022 --lib es2022 --module commonjs ../../types/index.d.ts sh.kettu/main.js",
+    "test": "node --test \"test/*.test.mjs\"",
+    "package": "npm run check && npm run build && python package_plugin.py"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "playwright": "^1.66.1"
+  }
+}
