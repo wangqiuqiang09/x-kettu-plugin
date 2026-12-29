@@ -527,12 +527,12 @@ test('shows the page, remembers the picked project and starts a session', async 
   assert.deepEqual(plugin.storage.get('projects'), { app: SHOP, last: SHOP })
   const second = await view(plugin, 'ones')
   const tabs = second.blocks.find(({ type }) => type === 'tabs').tabs
-  assert.deepEqual(tabs.map(({ id }) => id), ['mine', 'sprint', 'open', 'search', 'projects'])
-  assert.deepEqual(tabs.map(({ label }) => label), ['Yours (1)', 'Sprint 2', 'Open', 'Search', 'Projects'])
+  assert.deepEqual(tabs.map(({ id }) => id), ['mine', 'bugs', 'approvals', 'tasks', 'sprint', 'search', 'projects'])
+  assert.deepEqual(tabs.map(({ label }) => label), ['Yours (1)', 'Bugs (2)', 'Approvals', 'Tasks', 'Sprint 2', 'Search', 'Projects'])
   assert.deepEqual(tabs[0].blocks[0].groups.map(({ id }) => id), ['doing'])
-  const [row] = tabs[1].blocks[0].rows
+  const [row] = tabs.find(({ id }) => id === 'sprint').blocks[0].rows
   assert.deepEqual([row.id, row.title, row.subtitle, row.icon, row.badges], [idOf(13), 'Add tax', 'SHOP-13 · Bug · High · Ann Lee', 'bug', [{ text: 'In Progress', tone: 'info' }]])
-  assert.deepEqual(tabs[1].blocks.at(-1), { type: 'text', muted: true, text: '2026-11-16 – 2026-12-15' })
+  assert.deepEqual(tabs.find(({ id }) => id === 'sprint').blocks.at(-1), { type: 'text', muted: true, text: '2026-11-16 – 2026-12-15' })
   assert.deepEqual(second.blocks[1], { type: 'buttons', id: 'more', actions: [{ id: 'new', label: 'New work item', icon: 'plus', open: { view: 'new', params: { project: SHOP } } }] })
   assert.deepEqual(second.scope, ['Shop (SHOP)'])
   const page = await view(plugin, 'issue', { id: 'SHOP-12' })
@@ -545,7 +545,7 @@ test('shows the page, remembers the picked project and starts a session', async 
     ['to2gUfHXsV', 'Done'],
     ['to3hTgIZtW', 'In Progress'],
   ])
-  assert.match(page.blocks[6].text, /^Count \*\*every\*\* item:\n\n```java\nint a = 1;\nint \*b;\n```\n\nAsk \[Ann\]\(mailto:ann@example\.com\) & see \[the page\]\(https:\/\/example\.com\/a\?b=1\)\.\n\n- one\n- \[x\] two$/)
+  assert.match(page.blocks[7].text, /^Count \*\*every\*\* item:\n\n```java\nint a = 1;\nint \*b;\n```\n\nAsk \[Ann\]\(mailto:ann@example\.com\) & see \[the page\]\(https:\/\/example\.com\/a\?b=1\)\.\n\n- one\n- \[x\] two$/)
   assert.deepEqual(await act(plugin, 'issue', 'to2gUfHXsV', { params: { id: 'SHOP-12' } }), { notice: 'SHOP-12 is now Done' })
   assert.deepEqual(await act(plugin, 'issue', 'assign', { params: { id: 'SHOP-12' } }), { notice: 'SHOP-12 is yours now' })
   assert.deepEqual(sent(plugin, 'PUT').body, { assignee: ANN.id })
@@ -600,7 +600,7 @@ test('speaks Chinese where the interface does, and opens from the sidebar', asyn
   const plugin = ones()
   await act(plugin, 'ones', 'use', { row: SHOP })
   const board = await view(plugin, 'ones', {}, 'zh-CN')
-  assert.deepEqual(board.blocks.find(({ type }) => type === 'tabs').tabs.map(({ label }) => label), ['指派给你 (1)', 'Sprint 2', '未完成', '搜索', '项目'])
+  assert.deepEqual(board.blocks.find(({ type }) => type === 'tabs').tabs.map(({ label }) => label), ['指派给你 (1)', '缺陷 (2)', '审批', '任务', 'Sprint 2', '搜索', '项目'])
   assert.equal(board.blocks[0].title, '当前分支 fix/SHOP-12-total')
   assert.match(JSON.stringify(await view(plugin, 'issue', { id: 'SHOP-12' }, 'zh-CN')), /"流转到"/)
   assert.deepEqual(await act(plugin, 'issue', 'assign', { params: { id: 'SHOP-12' }, locale: 'zh-CN' }), { notice: 'SHOP-12 已指派给你' })
@@ -608,4 +608,27 @@ test('speaks Chinese where the interface does, and opens from the sidebar', asyn
   // Before anything is set up, the page says what to do.
   const fresh = await view(ones({ settings: { server: '' } }), 'ones', {}, 'zh-CN')
   assert.deepEqual(fresh, { blocks: [{ type: 'empty', icon: 'list', title: '连接你的 ONES', description: '在插件设置里填写 ONES 的地址和 API 密钥。' }] })
+})
+
+test('handles microsecond timestamps, strips doctype html, hides unresolved 16-char UUIDs, and serves native fallbacks', async () => {
+  const micro = 1799000000000000
+  const dirty = issue(12, {
+    createTime: micro,
+    serverUpdateStamp: micro,
+    description: '<!doctype html><html><body><p>Clean body</p></body></html>',
+    fieldValues: [
+      { fieldID: 'field999', type: 1, value: 'opt000001' },
+      { fieldID: '7oei8xa2', type: 1, value: '8C2GVyS5RCNuJHx8' },
+    ],
+  })
+  const plugin = ones({ fetch: fake({ issues: [dirty] }).answer })
+  const agent = await plugin.tool('read_issue', { issue: 'SHOP-12' }, here)
+  assert.match(agent, new RegExp(`Created: ${day(1799000000)}`))
+  assert.ok(!agent.toLowerCase().includes('doctype'))
+  assert.ok(!agent.includes('8C2GVyS5RCNuJHx8'))
+  assert.match(agent, /Clean body/)
+  const nativeBoard = await view(plugin, 'ones-native')
+  assert.ok(nativeBoard.blocks.some((b) => b.type === 'tabs'))
+  const nativeIssue = await view(plugin, 'issue-native', { id: 'SHOP-12' })
+  assert.equal(nativeIssue.blocks[0].text, 'The total is wrong')
 })

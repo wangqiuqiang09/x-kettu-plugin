@@ -19,6 +19,7 @@ const USES = {
   'sessions.summary': ['sessions.list', 'sessions.get'],
   'projects.paths': ['projectPath'],
   'sessions.start': ['sessions.start'],
+  'system.open': ['system.open'],
 }
 
 /** The icons Kettu has by name, as the types list them. */
@@ -79,13 +80,17 @@ test('the manifest is the format Kettu reads', () => {
       if (item.icon !== undefined) assert.ok(ICONS.has(item.icon), `${group} ${item.id}: icon ${item.icon}`)
     }
   }
+  const views = new Set(entry.views.map((view) => view.id))
   for (const view of entry.views ?? []) {
-    assert.equal(view.kind, 'page', `view ${view.id} is a page`)
+    assert.ok(view.kind === 'page' || view.kind === 'custom', `view ${view.id} kind ${view.kind}`)
+    if (view.kind === 'custom') {
+      assert.ok(typeof view.entry === 'string' && existsSync(path.join(ROOT, NAME, view.entry)), `custom view ${view.id} entry`)
+      assert.ok(typeof view.fallback === 'string' && views.has(view.fallback), `custom view ${view.id} fallback`)
+    }
     // Only the first is also a pane: the sidebar shows it beside the session.
     assert.equal(view.pane, view.id === 'ones' ? true : undefined, `view ${view.id} pane`)
   }
   // Every view a slot opens is declared; an action says where it goes when it runs.
-  const views = new Set(entry.views.map((view) => view.id))
   for (const slot of entry.slots) assert.ok(views.has(slot.view), `${slot.id} opens view ${slot.view}`)
   for (const slot of entry.slots) assert.equal(slot.slot, 'sidebar.page')
   // A section only groups the settings under it, so it has a title and no key.
@@ -112,7 +117,7 @@ test('the manifest is the format Kettu reads', () => {
 })
 
 test('the script is checked, small, and does what the manifest says', () => {
-  assert.ok(source.startsWith('// @ts-check\n'))
+  assert.match(source, /^\/\/ @ts-check\r?\n/)
   assert.ok(statSync(path.join(ROOT, NAME, entry.script)).size <= 256 * 1024)
   // The sandbox has none of these: a script that used one would stop on a real host.
   for (const missing of ['new URL(', 'TextEncoder', 'btoa(', 'crypto.', 'Intl.']) assert.ok(!source.includes(missing), `the sandbox has no ${missing}`)
@@ -122,6 +127,7 @@ test('the script is checked, small, and does what the manifest says', () => {
   for (const [group, events] of Object.entries(LISTENERS)) {
     if ((entry[group] ?? []).length > 0) for (const event of events) assert.match(source, new RegExp(`kettu\\.on\\('${event.replace('.', '\\.')}'`), `${group} need ${event}`)
   }
+  if ((entry.views ?? []).some((view) => view.kind === 'custom')) assert.match(source, /kettu\.on\('ui\.message'/)
   for (const tool of entry.tools ?? []) {
     assert.equal(typeof plugin.exports[tool.name], 'function', `tool ${tool.name}`)
     assert.match(tool.name, /^[a-z][a-z0-9_]{0,23}$/)
@@ -137,7 +143,7 @@ test('the script is checked, small, and does what the manifest says', () => {
   // Each permission is asked for because the script uses it.
   for (const one of entry.permissions) assert.ok(USES[one]?.some((call) => source.includes(call)), `permission ${one} is not used`)
   // And each call the script makes is allowed by one of them, or needs none.
-  const free = ['settings.get', 'settings.secret', 'storage.get', 'storage.set', 'network.read', 'network.close', 'views.refresh', 'ui.focusSession']
+  const free = ['settings.get', 'settings.secret', 'storage.get', 'storage.set', 'network.read', 'network.close', 'views.refresh', 'ui.focusSession', 'ui.openView', 'ui.postMessage']
   const called = [...source.matchAll(/kettu\.call\('([a-z]+\.[a-zA-Z.]+)'/g)].map(([, call]) => call)
   assert.ok(called.length > 10)
   for (const call of called) assert.ok(free.includes(call) || Object.values(USES).some((calls) => calls.includes(call)), `${call} needs a permission the manifest does not ask for`)
@@ -153,7 +159,10 @@ test('the script is checked, small, and does what the manifest says', () => {
     'settings.secret',
     'storage.get',
     'storage.set',
+    'system.open',
     'ui.focusSession',
+    'ui.openView',
+    'ui.postMessage',
     'views.refresh',
   ])
 })

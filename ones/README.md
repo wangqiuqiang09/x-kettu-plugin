@@ -1,8 +1,8 @@
 Work with the work items of ONES from Kettu, on ones.ai or on a server of your own.
 
 What you get
-- A panel beside the session. At the top is the work item your branch is named after, such as fix/SHOP-12-total. Below are the work items assigned to you by how far they are, the current sprint, the open work items of the project, a search that takes words or an ID, and your projects.
-- A page for each work item with its fields, description, related items and comments. Move it to another status, take it over, or write a comment.
+- A custom workbench beside the session with light and dark themes. At the top is the work item your branch is named after, such as fix/SHOP-12-total. Below are project work items split into tabs for Yours, Bugs, Approvals, Tasks, Stories & Other, Current Sprint and All, with live filtering, status scope, sub-type chips and sorting.
+- A dedicated detail view for each work item with properties, description, related items, full paginated comments, a comment composer, and comment-backed approval transitions with two-step confirmation. You can also switch back to the native view or open the item in ONES in one click.
 - Start a session on a work item: a new session begins in the project you have open, with the work item as its first message.
 - New work items, with a type and a description in Markdown.
 - Mention one: type @ in the message box and pick it. The agent reads its fields, text and comments.
@@ -16,7 +16,7 @@ Set it up
 4. Open ONES in the sidebar or beside a session, and pick a project under Projects. It is remembered for the project you have open in Kettu. A default project can be named on the page of the plugin.
 
 What it may do
-It talks to the one ONES you entered, and your key goes nowhere else: in a header, never in an address. It reads the branch of the project in front to find its work item, and the folder of the project to start a session there. It starts a session only when you press the button, and adds to a message only what you mention. It cannot run commands or change your files.
+It talks to the one ONES you entered, and your key goes nowhere else: in a header, never in an address. It reads the branch of the project in front to find its work item, and the folder of the project to start a session there. It starts a session or opens ONES in your browser only when you press the button, and adds to a message only what you mention. It cannot run commands or change your files.
 
 Keep in mind
 - It sees and does what your account may.

@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "ones",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "ONES work items beside your sessions and for agents",
   "author": {
     "name": "wangqiuqiang09",
@@ -40,7 +40,8 @@
         "git.read",
         "sessions.summary",
         "projects.paths",
-        "sessions.start"
+        "sessions.start",
+        "system.open"
       ],
       "settings": [
         {
@@ -295,20 +296,46 @@
       "views": [
         {
           "id": "ones",
+          "kind": "custom",
+          "fallback": "ones-native",
+          "entry": "./sh.kettu/ui/board.html",
+          "title": {
+            "en": "ONES",
+            "zh-CN": "ONES"
+          },
+          "description": {
+            "en": "Your work items, categorized by bugs, approvals, tasks and sprint.",
+            "zh-CN": "你的工作项，以及按缺陷、审批、任务和迭代分类的项目视图。"
+          },
+          "icon": "list",
+          "pane": true
+        },
+        {
+          "id": "ones-native",
           "kind": "page",
           "title": {
             "en": "ONES",
             "zh-CN": "ONES"
           },
           "description": {
-            "en": "Your work items, the sprint and the project's open work items.",
-            "zh-CN": "你的工作项、当前迭代和项目中未完成的工作项。"
+            "en": "Your work items, categorized by bugs, approvals, tasks and sprint.",
+            "zh-CN": "你的工作项，以及按缺陷、审批、任务和迭代分类的项目视图。"
           },
-          "icon": "list",
-          "pane": true
+          "icon": "list"
         },
         {
           "id": "issue",
+          "kind": "custom",
+          "fallback": "issue-native",
+          "entry": "./sh.kettu/ui/issue.html",
+          "title": {
+            "en": "Work item",
+            "zh-CN": "工作项"
+          },
+          "icon": "check"
+        },
+        {
+          "id": "issue-native",
           "kind": "page",
           "title": {
             "en": "Work item",
