@@ -28,7 +28,7 @@ function send(type, args) {
 function show(type) {
   const entry = entries[index]
   for (const name of Object.keys(pages)) {
-    const root = document.querySelector('#' + name + '-page')
+    const root = document.getElementById(name + '-page')
     root.hidden = name !== entry.page
     if (!root.hidden) root.querySelector('header .bar').prepend(controls)
   }
@@ -66,7 +66,8 @@ forward.onclick = () => move(1)
 function setLocale(locale) {
   const zh = locale === 'zh-CN'
   controls.setAttribute('aria-label', zh ? '页面导航' : 'Page navigation')
-  for (const [button, title] of [[back, zh ? '后退' : 'Back'], [forward, zh ? '前进' : 'Forward']]) {
+  for (const button of [back, forward]) {
+    const title = button === back ? (zh ? '后退' : 'Back') : (zh ? '前进' : 'Forward')
     button.title = title
     button.setAttribute('aria-label', title)
   }
@@ -99,7 +100,7 @@ if (host) {
     updateButtons()
   })
   if (host.view === 'issue') {
-    entries.push({ page: 'issue', id: host.params.id })
+    entries.push({ page: 'issue', project: undefined, id: host.params.id })
     index++
   }
 }

@@ -1,0 +1,60 @@
+.history {
+  --highlight: var(--accent, var(--blue));
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  border: 1px solid var(--line, var(--edge));
+  border-radius: 9px;
+  background: var(--soft);
+  overflow: hidden;
+}
+.history::before {
+  content: '';
+  order: 1;
+  width: 1px;
+  height: 15px;
+  background: var(--line, var(--edge));
+}
+.history #forward { order: 2; }
+.history button {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+}
+.history svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.history button:disabled {
+  color: var(--muted);
+  opacity: .45;
+  cursor: default;
+}
+.history button:enabled:hover {
+  color: var(--highlight);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.history button:enabled:active {
+  color: var(--highlight);
+  background: color-mix(in srgb, currentColor 19%, transparent);
+}
+.history button:focus-visible {
+  outline: 2px solid var(--highlight);
+  outline-offset: -3px;
+  border-radius: 8px;
+}
+@media (max-width: 480px) {
+  .history button { width: 30px; }
+  #merge { flex: none; }
+}

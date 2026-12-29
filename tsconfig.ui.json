@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "strict": false
+  },
+  "files": ["types/ui-host.d.ts"],
+  "include": [
+    "ones/sh.kettu/ui/*.js",
+    "gitlab/sh.kettu/ui/*.js"
+  ]
+}

@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [dev, main]
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -17,9 +17,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install what the type check needs
-        run: npm install --no-audit --no-fund
-      - name: Type-check the plugin
+      - name: Install development dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Type-check both plugins
         run: npm run typecheck
+      - run: npm exec -- playwright install --with-deps chromium
       - name: Run the tests
         run: npm test

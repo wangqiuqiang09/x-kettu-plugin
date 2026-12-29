@@ -1,13 +1,15 @@
 {
-  "name": "ones-kettu",
+  "name": "kettu-plugin",
   "private": true,
-  "description": "ONES for Kettu: work items beside your sessions and tools for agents, as a plugin for the Kettu Marketplace",
+  "description": "ONES and GitLab plugins for Kettu",
   "license": "MIT",
   "scripts": {
     "test": "node --test \"test/*.test.mjs\"",
-    "typecheck": "tsc -p tsconfig.json"
+    "test:live": "node --test test/live.mjs",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.ui.json"
   },
   "devDependencies": {
+    "playwright": "^1.66.1",
     "typescript": "^5"
   }
 }

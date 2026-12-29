@@ -1,0 +1,146 @@
+:root {
+  color-scheme: light;
+  --paper: #fff;
+  --ink: #21262e;
+  --muted: #626d7e;
+  --line: #dfe3ea;
+  --soft: #f3f5f8;
+  --accent: #315bbe;
+  --good: #007448;
+  --warn: #986006;
+  --bad: #b52838;
+}
+:root.dark, :root[data-theme='dark'] {
+  color-scheme: dark;
+  --paper: #191c22;
+  --ink: #e5e9f1;
+  --muted: #aeb7c7;
+  --line: #3b424e;
+  --soft: #252b35;
+  --accent: #94bcff;
+  --good: #79dda6;
+  --warn: #ffc76e;
+  --bad: #ff9da5;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font: 13px/1.5 system-ui, sans-serif;
+  background: var(--paper);
+  color: var(--ink);
+}
+header, .strip, .row, .heading, #status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 7px 12px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+strong, .copy {
+  flex: 1;
+  min-width: 0;
+}
+strong, .subtitle, .title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+button {
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 5px 10px;
+}
+button:hover:enabled { color: var(--accent); background: var(--soft); }
+button:disabled { opacity: .36; cursor: default; }
+header button, .row button { border: 0; font-size: 17px; padding: 2px 7px; }
+header strong { margin-inline: 4px; font-weight: 550; }
+main { max-width: 860px; margin: 20px auto; padding: 0 16px 24px; }
+.card, .message {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: 12px 0;
+  overflow: hidden;
+}
+h3 { margin: 0; padding: 10px 14px; font-size: 13px; font-weight: 550; overflow-wrap: anywhere; }
+.row + .row, h3 + .row, h3 + .empty { border-top: 1px solid var(--line); }
+.row { padding-right: 6px; }
+.row:hover { background: var(--soft); }
+.row .copy { font-size: inherit; text-align: left; padding: 11px 14px; }
+.heading { flex-wrap: wrap; }
+.title { font-weight: 550; max-width: 100%; }
+.subtitle, .time, .empty, #status { color: var(--muted); font-size: 12px; }
+.time { white-space: nowrap; }
+.empty { padding: 26px 16px; text-align: center; }
+.badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.success { color: var(--good); }
+.info { color: var(--accent); }
+.warning, .message { color: var(--warn); }
+.danger, #error { color: var(--bad); }
+.message, #error:not(:empty) { padding: 12px; overflow-wrap: anywhere; }
+.strip { flex-wrap: wrap; margin: 12px 0; }
+.tabs {
+  width: fit-content;
+  background: var(--soft);
+  border-radius: 9px;
+  padding: 3px;
+  gap: 2px;
+}
+.tabs button { border-color: transparent; padding: 4px 10px; color: var(--muted); }
+.tabs [aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--paper);
+  border-color: var(--line);
+  box-shadow: 0 1px 2px #15192c0c;
+}
+#status:not(:empty)::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin .9s linear infinite;
+}
+#skeleton .card { padding: 13px 16px; }
+#skeleton i {
+  display: block;
+  background: var(--line);
+  border-radius: 5px;
+  width: 46%;
+  height: 12px;
+  animation: fade 1.4s ease-in-out infinite alternate;
+}
+#skeleton .card i + i { margin-top: 10px; width: 28%; height: 9px; }
+#skeleton .card:nth-last-child(2) i:first-child { width: 60%; }
+#skeleton .card:last-child i:first-child { width: 35%; }
+#skeleton .branch i:first-child { width: 32%; }
+#skeleton .branch i + i { margin: 38px auto 24px; width: 18%; }
+#skeleton .strip i { width: 116px; height: 31px; border-radius: 7px; }
+#skeleton .tabs { width: min(100%, 440px); flex-wrap: nowrap; padding: 8px; gap: 14px; }
+#skeleton .tabs i { height: 15px; }
+@keyframes spin { to { transform: rotate(1turn); } }
+@keyframes fade { from { opacity: .42; } to { opacity: .88; } }
+@media (prefers-reduced-motion: reduce) {
+  #status:not(:empty)::before, #skeleton i { animation: none; }
+}
+@media (max-width: 560px) {
+  main { padding: 0 9px; margin: 10px auto; }
+  header { padding: 6px; gap: 2px; }
+  .tabs button { padding: 4px 6px; }
+  .time { display: none; }
+}
