@@ -23,7 +23,8 @@ let generation = 0,
   loaded,
   threads,
   anchors
-const send = (type, args = {}) => host?.postMessage({ type, generation, ...args })
+const nav = createNavigation(host, tr, tab)
+const send = (type, args = {}) => host?.postMessage({ type, generation, ...nav.state(), ...args })
 const labels = {
   merge: ['检查并合并', 'Check and merge'],
   native: ['原生详情', 'Native details'],
@@ -49,7 +50,9 @@ function tab(id) {
     $('#' + key).classList.toggle('active', key === id)
   }
 }
-for (const id of ['changes', 'about', 'discussions']) $('#' + id).onclick = () => tab(id)
+const sections = ['changes', 'about', 'discussions']
+nav.start(sections)
+for (const id of sections) $('#' + id).onclick = () => nav.visit(id)
 function resize() {
   tree.hidden = narrow.matches
 }
@@ -333,6 +336,8 @@ if (host) {
   theme(host.theme)
   host.onTheme(theme)
   host.onMessage((m) => {
+    if (m.links) return nav.links(m.links)
+    if (m.failure) return receive('failure', m.failure)
     if (m.generation !== generation) return
     const text = (parts.get(m.event) || '') + m.part
     if (!m.end) return parts.set(m.event, text)

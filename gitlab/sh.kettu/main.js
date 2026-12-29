@@ -878,10 +878,11 @@ async function inFront(params, context) {
   return { project, git: git?.remote?.url && projectIn(git.remote.url, await site()) === project ? git : null }
 }
 
-/** @param {ViewRequest} request @returns {Promise<PageViewData>} */
-async function board({ params, context, locale }) {
+/** @param {ViewRequest} request @param {((project: string | null) => Promise<void>) | null} onScope @returns {Promise<PageViewData>} */
+async function board({ params, context, locale }, onScope) {
   const say = words(locale)
   const [{ project, git }, token] = await Promise.all([inFront(params, context), readToken()])
+  if (onScope) await onScope(project)
   if (!project && !token) return { blocks: [{ type: 'empty', icon: 'pull-request', title: say('noProject'), description: say('noProjectText') }] }
   lastProject = project ?? lastProject
   // A branch that is not the main one has its merge request and its pipeline at the top.
@@ -896,6 +897,12 @@ async function board({ params, context, locale }) {
     token ? mine() : null,
     token ? listOf(`/projects?${query({ membership: 'true', simple: 'true', order_by: 'last_activity_at', per_page: 50 })}`) : none(),
   ])
+  return boardData(project, branch, !!token, asked, locale)
+}
+
+/** @param {string | null} project @param {string | null} branch @param {boolean} signedIn @param {PromiseSettledResult<unknown>[]} asked @param {string} locale @returns {PageViewData} */
+function boardData(project, branch, signedIn, asked, locale) {
+  const say = words(locale)
   // One part that is turned off in the project does not take the others along.
   if (project && asked.slice(0, 3).every(({ status }) => status === 'rejected')) throw /** @type {PromiseRejectedResult} */ (asked[0]).reason
   const [mergeList, issueList, pipelineList, branchMerges, branchPipelines, forUser, projectList] = /** @type {[Item[], Item[], Pipeline[], Item[], Pipeline[], Awaited<ReturnType<typeof mine>> | null, Project[]]} */ (asked.map((one) => (one.status === 'fulfilled' ? one.value : [])))
@@ -919,7 +926,7 @@ async function board({ params, context, locale }) {
           { id: 'pipelines', label: say('pipelines'), icon: /** @type {const} */ ('rocket'), blocks: part(2, { type: 'list', id: 'pipeline-list', rows: pipelineRows(project, pipelineList, locale), empty: { title: say('noPipelines') } }) },
         ]
       : []),
-    ...(token
+    ...(signedIn
       ? [
           {
             id: 'mine',
@@ -1316,7 +1323,7 @@ async function reviewPage({ params, locale }) {
     ] })
     return page
   }
-  const offset = Number(params.offset ?? 0)
+  const offset = Number(params.offset ?? (params.line ? Math.floor(Number(params.line) / 40) * 40 : 0))
   if (!Number.isSafeInteger(offset) || offset < 0) throw new Error(INVALID)
   /** @param {number} size @param {boolean} more */
   function paginate(size, more) {
@@ -1389,7 +1396,7 @@ async function reviewPage({ params, locale }) {
       for (const step of [-4000, 4000]) {
         const at = start + step
         if (at >= 0 && at < row.text.length) actions.push({ id: 'part-' + at, label: step < 0 ? (zh ? '上一段' : 'Previous part') : (zh ? '下一段' : 'Next part'),
-          open: reviewLink(id, { ...params, start: String(at) }) })
+          open: reviewLink(id, { ...bound, file: params.file, line: params.line, start: String(at) }) })
       }
     } else {
       const chunk = lines.slice(offset, offset + 40)
@@ -1483,7 +1490,8 @@ async function reviewAction({ params, action, values, locale }) {
   return { open: reviewLink(id, { preview: key }) }
 }
 
-kettu.on('view.data', async (request) => {
+/** @param {ViewRequest} request @returns {Promise<PageViewData | import('../../types/index.d.ts').DetailViewData>} */
+async function nativeData(request) {
   try {
     if (request.view === 'item') return await details(request)
     if (request.view === 'merge') return await mergePage(request)
@@ -1491,12 +1499,17 @@ kettu.on('view.data', async (request) => {
     if (request.view === 'pipeline') return await pipelinePage(request)
     if (request.view === 'job') return await jobPage(request)
     if (request.view === 'new') return await newMerge(request)
-    return await board(request)
+    return await board(request, null)
   } catch (error) {
     const title = words(request.locale)('failed')
     if (request.view === 'item') return { title, body: said(error, request.locale) }
     return { blocks: [{ type: 'notice', tone: 'warning', title, text: said(error, request.locale) }] }
   }
+}
+
+kettu.on('view.data', async (request) => {
+  const data = await nativeData(request)
+  return addNavigation(request, data)
 })
 
 /** @param {import('../../types/index.d.ts').ViewActionRequest} request @returns {Promise<import('../../types/index.d.ts').ViewActionResult>} */
@@ -1562,12 +1575,179 @@ async function act({ view, action, row = '', params, values, context, locale }) 
 }
 kettu.on('view.action', async (request) => {
   try {
-    return await act(request)
+    const result = await act(request)
+    if (result.open) result.open = nextRoute(request, result.open)
+    return result
   } catch (error) {
     return { error: said(error, request.locale) }
   }
 })
 kettu.on('action.run', () => ({ open: { view: 'gitlab' } }))
+
+/** @typedef {{ view: string, params: Record<string, string> }} Route */
+/** @typedef {{ past: Route[], future: Route[] }} Visits */
+/** @type {Map<string, Visits>} */
+const visits = new Map()
+let visitId = 0
+
+/** @param {Route} route @returns {Visits} */
+function historyOf(route) {
+  const stored = visits.get(route.params.nav)
+  if (stored) return stored
+  const home = route.view === 'gitlab' || route.view === 'board'
+  return { past: home ? [] : [{ view: 'gitlab', params: {} }], future: [] }
+}
+
+/** @param {Visits} history */
+function rememberVisits(history) {
+  const key = Date.now() + '-' + ++visitId
+  visits.set(key, history)
+  if (visits.size > 512) visits.delete(visits.keys().next().value ?? '')
+  return key
+}
+
+/** @param {Route} route @returns {Route} */
+function locationOf({ view, params }) {
+  const { nav, ...position } = params
+  return { view, params: position }
+}
+
+/** @param {Route} route @param {string} direction @param {boolean} retainForward */
+function travel(route, direction, retainForward) {
+  const { past, future } = historyOf(route)
+  const back = direction === 'back'
+  const stack = back ? past : future
+  const target = stack[stack.length - 1]
+  if (!target) return
+  const current = locationOf(route)
+  const remaining = retainForward ? future : []
+  const nav = rememberVisits(back
+    ? { past: past.slice(0, -1), future: route.params.preview ? remaining : [...remaining, current] }
+    : { past: [...past, current], future: future.slice(0, -1) })
+  return { view: target.view, params: { ...target.params, nav } }
+}
+
+/** @param {Route} route */
+function onward(route) {
+  const { past } = historyOf(route)
+  if (route.params.preview) return rememberVisits({ past, future: [] })
+  return rememberVisits({ past: [...past.slice(-31), locationOf(route)], future: [] })
+}
+
+/** @param {Route} route @param {NonNullable<Action['open']>} target @returns {Route} */
+function nextRoute(route, target) {
+  const params = target.params ?? {}
+  if (route.view === 'merge' && target.view === 'changes') {
+    const { past } = historyOf(route)
+    const previous = past[past.length - 1]
+    if (previous?.view === 'changes' && previous.params.id === params.id)
+      return { view: previous.view, params: { ...previous.params, nav: rememberVisits({ past: past.slice(0, -1), future: [] }) } }
+  }
+  return { view: target.view, params: { ...params, nav: onward(route) } }
+}
+
+/** @param {ViewRequest} request @param {PageViewData | import('../../types/index.d.ts').DetailViewData} data */
+function addNavigation(request, data) {
+  const zh = request.locale === 'zh-CN'
+  const back = travel(request, 'back', true)
+  const forward = travel(request, 'forward', true)
+  /** @type {Action[]} */
+  const buttons = [
+    { id: 'nav-back', label: zh ? '← 后退' : '← Back', disabled: !back, open: back },
+    { id: 'nav-forward', label: zh ? '前进 →' : 'Forward →', disabled: !forward, open: forward },
+  ]
+  const nav = onward(request)
+  /** @param {Action[]} actions */
+  function link(actions) {
+    for (const action of actions) {
+      if (!action.open || action.id === 'refresh') continue
+      if (request.view === 'merge' && action.id === 'cancel') action.open = nextRoute(request, action.open)
+      else action.open.params = { ...action.open.params, nav }
+    }
+  }
+  /** @param {PageBlock[]} blocks */
+  function decorate(blocks) {
+    for (const block of blocks) {
+      if (block.type === 'tabs') for (const tab of block.tabs) decorate(tab.blocks)
+      if (block.type === 'buttons') link(block.actions)
+      if (block.type === 'list' || block.type === 'table') for (const row of block.rows) link(row.actions ?? [])
+    }
+  }
+  link(data.actions ?? [])
+  if ('blocks' in data) {
+    decorate(data.blocks)
+    data.blocks.unshift({ type: 'buttons', actions: buttons })
+  } else data.actions = [...buttons, ...(data.actions ?? [])]
+  return data
+}
+
+/** @param {Route} destination */
+async function openRoute(destination) {
+  await kettu.call('ui.openView', destination.view, destination.params)
+}
+
+/** @typedef {import('../../types/index.d.ts').UiMessage} PageMessage */
+/** @typedef {{ generation: number, server: string, project?: string, actions: Map<string, Action> }} HomeBoard */
+/** @type {Map<string, { generation: number, current?: HomeBoard }>} */
+const homeFrames = new Map()
+
+/** @param {PageBlock[]} blocks @param {Map<string, Action>} actions */
+function collectActions(blocks, actions) {
+  for (const block of blocks) {
+    if (block.type === 'tabs') {
+      for (const tab of block.tabs) collectActions(tab.blocks, actions)
+    }
+    if (block.type === 'buttons') {
+      for (const action of block.actions) actions.set(action.id + ':', action)
+    }
+    if (block.type === 'list') {
+      for (const row of block.rows) {
+        for (const action of row.actions ?? []) actions.set(action.id + ':' + row.id, action)
+      }
+    }
+  }
+}
+
+/** @param {PageMessage} request @param {Record<string, any>} m */
+async function homeMessage(request, m) {
+  const { frame, locale } = request
+  const { type, generation, row, action } = m
+  if (!positive(generation)) return
+  const previous = homeFrames.get(frame)
+  if (type === 'load') {
+    if (previous && previous.generation >= generation) return
+    const reader = { generation, current: previous?.current }
+    homeFrames.set(frame, reader)
+    if (homeFrames.size > 24) homeFrames.delete(homeFrames.keys().next().value ?? '')
+    try {
+      const server = await site()
+      /** @type {HomeBoard} */
+      const current = { generation, server, actions: new Map() }
+      const data = await board(request, async project => {
+        if (project) current.project = project
+        if (homeFrames.get(frame) === reader)
+          await kettu.call('ui.postMessage', { generation, scope: project || 'GitLab' }, { frame })
+      })
+      if (server !== await site()) throw new Error(STALE)
+      if (homeFrames.get(frame) !== reader) return
+      collectActions(data.blocks, current.actions)
+      reader.current = current
+      await kettu.call('ui.postMessage', { generation, board: data }, { frame })
+    } catch (error) {
+      await kettu.call('ui.postMessage', { generation, error: said(error, locale) }, { frame })
+    }
+    return
+  }
+  if (type !== 'action' || typeof action !== 'string' || typeof row !== 'string') return
+  const current = previous?.current
+  const button = current?.actions.get(action + ':' + row)
+  if (!current || !button || current.generation !== generation || current.server !== await site()) throw new Error(STALE)
+  const params = current.project ? { ...request.params, project: current.project } : request.params
+  const source = { ...request, params }
+  const result = button.open ? { open: button.open } : await act({ ...source, action, row })
+  if (result.error) throw new Error(result.error)
+  if (result.open) await openRoute(nextRoute(source, result.open))
+}
 
 /** @param {ReturnType<typeof versionData>} version @param {boolean} zh */
 function changesData(version, zh) {
@@ -1584,10 +1764,30 @@ function changesData(version, zh) {
 
 /** @type {Map<string, { generation: number, server: string, id: string, preview?: string, version?: string, refs?: string }>} */
 const readers = new Map()
-kettu.on('ui.message', async ({ view, params, frame, locale, message }) => {
-  if (view !== 'changes' || !message || typeof message !== 'object') return
+kettu.on('ui.message', async (request) => {
+  const { view, frame, locale, message } = request
+  if (!['gitlab', 'changes'].includes(view) || !message || typeof message !== 'object') return
   const m = /** @type {Record<string, any>} */ (message)
   const { generation, type } = m
+  const params = { ...request.params }
+  if (typeof m.trail === 'string' && m.trail.length <= 200 && /^[a-z,:]+$/.test(m.trail)) params.trail = m.trail
+  const source = { ...request, params }
+  try {
+    if (type === 'travel') {
+      if (m.direction !== 'back' && m.direction !== 'forward') return
+      const destination = travel(source, m.direction, m.nextPage === true)
+      if (destination) await openRoute(destination)
+      return
+    }
+    if (type === 'load' && generation === 1) {
+      const { past, future } = historyOf(source)
+      await kettu.call('ui.postMessage', { links: { back: !!past.length, forward: !!future.length } }, { frame })
+    }
+    if (view === 'gitlab') return await homeMessage(source, m)
+  } catch (error) {
+    await kettu.call('ui.postMessage', { failure: said(error, locale) }, { frame })
+    return
+  }
   if (!positive(generation)) return
   const id = params.id
   const server = await site()
@@ -1610,7 +1810,7 @@ kettu.on('ui.message', async ({ view, params, frame, locale, message }) => {
     if (reader.server !== server) throw new Error(STALE)
     const ref = await reviewRef({ merge_request: id }, {})
     if (type === 'native' || type === 'merge' || type === 'review') {
-      await kettu.call('ui.openView', type === 'native' ? 'item' : type, type === 'review' ? { id, mode: 'threads' } : { id })
+      await openRoute(nextRoute(source, { view: type === 'native' ? 'item' : type, params: type === 'review' ? { id, mode: 'threads' } : { id } }))
       return
     }
     if (type === 'web') {

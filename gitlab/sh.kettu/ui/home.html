@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="./home.css" />
+    <title>GitLab</title>
+  </head>
+  <body>
+    <header>
+      <button id="back" disabled>←</button><button id="forward" disabled>→</button>
+      <strong id="project">GitLab</strong>
+      <span id="status" role="status"></span>
+      <button id="refresh">↻</button>
+    </header>
+    <main>
+      <div id="error" role="alert"></div>
+      <div id="skeleton" aria-hidden="true">
+        <div class="card branch"><i></i><i></i></div>
+        <div class="strip"><i></i><i></i></div>
+        <div class="strip tabs"><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="card"><i></i><i></i></div>
+        <div class="card"><i></i><i></i></div>
+        <div class="card"><i></i><i></i></div>
+      </div>
+      <div id="content"></div>
+    </main>
+    <script src="./navigation.js"></script>
+    <script src="./home.js"></script>
+  </body>
+</html>

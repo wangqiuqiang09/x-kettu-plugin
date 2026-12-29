@@ -10,7 +10,7 @@ import { createRequire } from 'node:module'
 const script = readFileSync(new URL('../gitlab/sh.kettu/main.js', import.meta.url), 'utf8')
 const { changesData } = runInNewContext(
   script.slice(0, script.indexOf('kettu.on(')) +
-    script.slice(script.indexOf('function changesData'), script.indexOf('/** @type {Map<string, { generation')) +
+    script.slice(script.indexOf('function changesData'), script.indexOf('const readers =')) +
     '\n;({changesData})',
   { exports: {} },
 )

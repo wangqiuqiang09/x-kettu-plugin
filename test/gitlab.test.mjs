@@ -147,14 +147,14 @@ test('shows the branch in front, the lists and what waits for the user', async (
   const plugin = gitlab()
   const { blocks, scope } = await plugin.hook('view.data', { view: 'gitlab', params: {}, locale: 'zh-CN', context })
   assert.deepEqual(scope, [P])
-  assert.deepEqual(blocks[0].rows.map(({ id }) => id), [`${P}!34`, `pipeline ${P} 7`])
+  assert.deepEqual(blocks.find((block) => block.id === 'branch').rows.map(({ id }) => id), [`${P}!34`, `pipeline ${P} 7`])
   const tabs = Object.fromEntries(blocks.at(-1).tabs.map((tab) => [tab.id, tab.blocks[0].rows.map(({ id }) => id)]))
   assert.deepEqual(tabs, { merges: [`${P}!34`], issues: [`${P}#12`], pipelines: [`pipeline ${P} 7`], mine: [`${P}!34`, `${P}#12`], projects: [`project ${P}`] })
 
   // Another project can be picked, and has no branch here.
   const other = await plugin.hook('view.data', { view: 'gitlab', params: { project: 'northwind/other' }, locale: 'en', context })
-  assert.equal(other.blocks[0].type, 'notice')
-  assert.match(other.blocks[0].text, /found nothing/)
+  assert.equal(other.blocks.at(-1).type, 'notice')
+  assert.match(other.blocks.at(-1).text, /found nothing/)
 })
 
 test('one part that is turned off does not take the others along', async () => {
@@ -178,7 +178,9 @@ test('walks from a pipeline to a log, runs a job again and opens pages', async (
   const again = await act('retry-job', { view: 'job', params: { project: P, id: '2' } })
   assert.equal(again.open.params.id, '9')
   const { open } = await act('new')
-  assert.deepEqual(open.params, { project: P, source: 'fix', target: 'main', pushed: 'yes' })
+  const { nav, ...params } = open.params
+  assert.ok(nav)
+  assert.deepEqual(params, { project: P, source: 'fix', target: 'main', pushed: 'yes' })
   for (const [row, address] of [[`${P}#12`, '-/issues/12'], [`${P}!34`, '-/merge_requests/34'], [`pipeline ${P} 7`, '-/pipelines/7']]) {
     await act('browse', { row })
     assert.equal(plugin.opened.at(-1).url, `https://gitlab.com/${P}/${address}`)
@@ -189,13 +191,13 @@ test('walks from a pipeline to a log, runs a job again and opens pages', async (
 
 test('says what is missing instead of failing', async () => {
   const nothing = await gitlab({ url: 'git@github.com:acme/app.git', secrets: {} }).hook('view.data', { view: 'gitlab', params: {}, locale: 'en', context })
-  assert.equal(nothing.blocks[0].title, 'This project is not on GitLab')
+  assert.equal(nothing.blocks.at(-1).title, 'This project is not on GitLab')
   const refused = gitlab({ fetch: () => ({ status: 401, body: { message: '401 Unauthorized' } }) })
-  assert.match((await refused.hook('view.data', { view: 'gitlab', params: {}, locale: 'zh-CN', context })).blocks[0].text, /不接受这个令牌/)
+  assert.match((await refused.hook('view.data', { view: 'gitlab', params: {}, locale: 'zh-CN', context })).blocks.at(-1).text, /不接受这个令牌/)
   const wrong = gitlab({ fetch: () => ({ status: 200, body: '<html>' }) })
-  assert.match((await wrong.hook('view.data', { view: 'gitlab', params: {}, locale: 'en', context })).blocks[0].text, /does not answer as GitLab does/)
+  assert.match((await wrong.hook('view.data', { view: 'gitlab', params: {}, locale: 'en', context })).blocks.at(-1).text, /does not answer as GitLab does/)
   const page = await gitlab({ secrets: {} }).hook('view.data', { view: 'item', params: { id: `${P}#12` }, locale: 'en', context })
-  assert.deepEqual(page.actions.map(({ id }) => id), ['browse'])
+  assert.deepEqual(page.actions.map(({ id }) => id), ['nav-back', 'nav-forward', 'browse'])
 })
 
 test('offers mentions and draws cards for links', async () => {
