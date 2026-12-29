@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="./ones.css" />
+    <title>ONES</title>
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <span id="status-pill" class="pill neutral"></span>
+        <span id="key-pill" class="key-pill" hidden></span>
+        <strong id="title" class="grow">ONES</strong>
+        <button id="start-btn" class="primary" hidden></button>
+      </div>
+      <div class="bar">
+        <div id="meta-pills" class="bar grow"></div>
+        <button id="assign-btn" hidden></button>
+        <button id="reload" title="Refresh">↻</button>
+        <button id="native"></button>
+        <button id="web">ONES ↗</button>
+      </div>
+      <nav id="narrow-nav" class="narrow-nav" role="tablist">
+        <button id="tab-overview" class="active" data-section="overview"></button>
+        <button id="tab-approval" data-section="approval"></button>
+        <button id="tab-comments" data-section="comments"></button>
+      </nav>
+    </header>
+    <div id="notice" class="banner notice"></div>
+    <div id="warning" class="banner warn"></div>
+    <div id="error" class="banner error"></div>
+    <div class="detail-split">
+      <div class="detail-main">
+        <section id="desc-card" class="card">
+          <h3 id="desc-heading"></h3>
+          <div id="description" class="prose"></div>
+          <div id="long-fields"></div>
+        </section>
+        <section id="approval-card" class="card" hidden>
+          <h3 id="approval-heading"></h3>
+          <div id="approval-actions" class="approval-actions"></div>
+          <textarea id="approval-comment" rows="3" maxlength="60000"></textarea>
+          <div class="bar">
+            <label class="check-row"><input id="sync-comment" type="checkbox" checked /><span id="sync-label"></span></label>
+          </div>
+          <div id="preview-box" class="preview-box" hidden></div>
+        </section>
+        <section id="comments-card" class="card">
+          <h3 id="comments-heading"></h3>
+          <div id="comments-list"></div>
+          <div id="composer" class="composer" hidden>
+            <textarea id="comment-input" rows="3" maxlength="60000"></textarea>
+            <div class="bar">
+              <span id="comment-count" class="muted grow">0 / 60000</span>
+              <button id="comment-submit" class="primary"></button>
+            </div>
+          </div>
+        </section>
+      </div>
+      <aside id="side-col" class="detail-side">
+        <section id="props-card" class="card">
+          <h3 id="props-heading"></h3>
+          <div id="props-table" class="kv-table"></div>
+        </section>
+        <section id="related-card" class="card" hidden>
+          <h3 id="related-heading"></h3>
+          <div id="related-list"></div>
+        </section>
+        <section id="attach-card" class="card" hidden>
+          <h3 id="attach-heading"></h3>
+          <div id="attach-list"></div>
+        </section>
+      </aside>
+    </div>
+    <script src="./issue.js"></script>
+  </body>
+</html>
