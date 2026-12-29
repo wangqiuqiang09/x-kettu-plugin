@@ -1653,8 +1653,8 @@ function addNavigation(request, data) {
   const forward = travel(request, 'forward', true)
   /** @type {Action[]} */
   const buttons = [
-    { id: 'nav-back', label: zh ? '← 后退' : '← Back', disabled: !back, open: back },
-    { id: 'nav-forward', label: zh ? '前进 →' : 'Forward →', disabled: !forward, open: forward },
+    { id: 'nav-back', label: zh ? '‹ 后退' : '‹ Back', disabled: !back, open: back },
+    { id: 'nav-forward', label: zh ? '前进 ›' : 'Forward ›', disabled: !forward, open: forward },
   ]
   const nav = onward(request)
   /** @param {Action[]} actions */

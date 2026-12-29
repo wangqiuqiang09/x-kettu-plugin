@@ -4,12 +4,20 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="stylesheet" href="./changes.css" />
+    <link rel="stylesheet" href="./navigation.css" />
     <title>GitLab</title>
   </head>
   <body>
     <header>
       <div class="bar">
-        <button id="back" disabled>←</button><button id="forward" disabled>→</button>
+        <div class="history">
+          <button id="back" disabled>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 5 7.5 10l5 5" /></svg>
+          </button>
+          <button id="forward" disabled>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 5l5 5-5 5" /></svg>
+          </button>
+        </div>
         <b id="state"></b><strong id="title">GitLab</strong><button id="merge" class="primary" hidden></button>
       </div>
       <div class="bar">
