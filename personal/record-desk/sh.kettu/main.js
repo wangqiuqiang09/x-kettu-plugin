@@ -9,13 +9,36 @@ kettu.on("ui.message", async ({ frame, message }) => {
       return await send(await kettu.call("storage.set", key, value));
     if (op === "open" && /^https?:\/\/[^\s@/]+\//i.test(key))
       return await send(await kettu.call("system.open", key));
-    if (op !== "get" || !key.startsWith("https://")) throw Error("无效请求");
+    const article = op === "article";
+    if (
+      typeof key !== "string" ||
+      !/^https?:\/\/[^\s@/?#]+(?:[/?#]|$)/i.test(key)
+    )
+      throw Error("无效网址");
+    if (
+      !article &&
+      (op !== "get" ||
+        !/^https:\/\/(?:hacker-news\.firebaseio\.com|www\.ithome\.com|m\.aitntnews\.com|hot\.xhja\.cn|t\.me|finance\.eastmoney\.com|finance\.sina\.com\.cn|aihot\.news)\//.test(
+          key,
+        ))
+    )
+      throw Error("无效资讯来源");
     const { handle, status, headers } = await kettu.call("network.open", key, {
       headers: { "Accept-Encoding": "gzip" },
       timeoutMs: 15000,
+      redirect: article ? "follow" : "manual",
     });
     const parts = [];
     try {
+      if (
+        article &&
+        status === 200 &&
+        headers["content-type"] &&
+        !/^(text\/(html|plain)|application\/xhtml\+xml)\b/i.test(
+          headers["content-type"],
+        )
+      )
+        throw Error("此格式请在浏览器中查看");
       let size = 0;
       while (status === 200) {
         const { data, done } = await kettu.call("network.read", handle, {
@@ -29,7 +52,12 @@ kettu.on("ui.message", async ({ frame, message }) => {
     } finally {
       await kettu.call("network.close", handle).catch(() => null);
     }
-    await send({ status, retry: headers["retry-after"], parts });
+    await send({
+      status,
+      retry: headers["retry-after"],
+      type: headers["content-type"],
+      parts,
+    });
   } catch (e) {
     await kettu.call("ui.postMessage", { id, error: String(e) }, { frame });
   }

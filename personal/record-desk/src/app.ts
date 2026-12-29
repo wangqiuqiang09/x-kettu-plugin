@@ -80,26 +80,53 @@ function save() {
     100,
   );
 }
-async function fetchText(url: string) {
+async function fetchText(url: string, article: boolean) {
   const host = new URL(url).hostname;
   if (pause[host] > Date.now()) throw Error("限流至 " + stamp(pause[host]));
-  const { status, retry, parts } = await call("get", url);
+  const { status, retry, parts, type } = await call(
+    article ? "article" : "get",
+    url,
+  );
   if (status === 429) {
     pause[host] =
       Date.now() +
       (Number(retry) * 1000 || Date.parse(retry) - Date.now() || 60000);
     throw Error("限流至 " + stamp(pause[host]));
   }
+  if (article && (status === 401 || status === 403))
+    throw Error("来源拒绝匿名访问（HTTP " + status + "），请用浏览器查看");
   if (status !== 200) throw Error("HTTP " + status);
   const bytes = Uint8Array.from(
     (parts as string[]).map((p) => atob(p)).join(""),
     (c) => c.charCodeAt(0),
   );
-  if (bytes[0] === 31 && bytes[1] === 139)
-    return new Response(
-      new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")),
-    ).text();
-  return new TextDecoder().decode(bytes);
+  let data = bytes;
+  if (bytes[0] === 31 && bytes[1] === 139) {
+    const reader = new Blob([bytes])
+      .stream()
+      .pipeThrough(new DecompressionStream("gzip"))
+      .getReader();
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    let length = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > 5_000_000) {
+        await reader.cancel();
+        throw Error("页面过大，请用浏览器查看");
+      }
+      chunks.push(value);
+    }
+    data = new Uint8Array(await new Blob(chunks).arrayBuffer());
+  }
+  const encoding = /charset\s*=\s*["']?(gb2312|gbk|gb18030|big5)/i.exec(
+    type + " " + new TextDecoder().decode(data.subarray(0, 2048)),
+  )?.[1];
+  const text = new TextDecoder(encoding).decode(data);
+  return article && /^text\/plain\b/i.test(type)
+    ? "<article><pre>" + esc(text) + "</pre></article>"
+    : text;
 }
 const interval = (k: string) => sources[k][1] * 60000;
 function persistCache(k: string) {
@@ -184,7 +211,7 @@ async function refresh(k: string, force: boolean) {
     return;
   loading.add(id);
   try {
-    const run = () => collect(k, date, fetchText);
+    const run = () => collect(k, date, (url) => fetchText(url, false));
     const task = sources[k][0] === 2 ? hnQueue.then(run) : run();
     if (sources[k][0] === 2)
       hnQueue = task.then(
@@ -301,6 +328,8 @@ function jump(tab: number) {
 let lastClick = { uid: "", time: 0 };
 function render() {
   rememberScroll();
+  const previousUrl = $("reader")?.dataset.url;
+  const previousTop = root.querySelector("aside")?.scrollTop;
   if (hidden) {
     if (!$("progress")) {
       root.className = "business";
@@ -361,7 +390,8 @@ function render() {
         : f.status === "全部状态" ||
           (f.status === "收藏"
             ? state.stars.includes(r.identity)
-            : state.read.includes(r.identity) === (f.status === "已读"))) &&
+            : state.read.includes(r.identity) === (f.status === "已读") ||
+              (f.status === "未读" && detail && f.uid === r.uid))) &&
       (!sql?.where || String(r[sql.where]) === sql.equals),
   );
   const order = sql?.order || f.order,
@@ -599,29 +629,35 @@ function render() {
       : "") +
     "</div>" +
     (info
-      ? "<aside>" +
-        btn("close", "收起 ×") +
+      ? (stocks
+          ? "<aside>"
+          : '<aside class="reading' + (readingWide ? " wide" : "") + '">') +
         (stocks
-          ? fields
+          ? btn("close", "收起 ×") +
+            fields
               .map((k) => "<p>" + labels[k] + "　" + esc(selected[k]) + "</p>")
               .join("")
-          : btn(
+          : '<div class="reading-tools">' +
+            btn("close", "收起 ×") +
+            btn("expandArticle", readingWide ? "还原" : "放大") +
+            btn("open", isTopic(selected) ? "查看话题 ↗" : "浏览器打开 ↗") +
+            btn(
               "star",
               state.stars.includes(selected.identity) ? "取消收藏" : "☆ 收藏",
             ) +
+            (selected.discussion && selected.url !== selected.discussion
+              ? btn("discuss", "讨论 ↗")
+              : "") +
+            "</div>" +
             "<h4>" +
             esc(selected.title) +
             "</h4>" +
             esc(selected.origins.join(" / ")) +
-            "<p>" +
-            esc(selected.summary || "") +
-            "</p>" +
-            btn(
-              "open",
-              selected.board === "AITNT" ? "AITNT 详情 ↗" : "打开原文 ↗",
-            ) +
-            (selected.discussion ? btn("discuss", "讨论 ↗") : "") +
-            "<p>" +
+            '<div id="reader" aria-live="polite" data-url="' +
+            esc(selected.url) +
+            '">' +
+            readingMarkup(selected) +
+            '</div><p class="source-url">' +
             esc(selected.url) +
             "</p>采集 " +
             esc(selected.snapshot) +
@@ -668,6 +704,8 @@ function render() {
   const grid = $("grid"),
     [x, y] = state.scroll[grid.dataset.key!] || [0, 0];
   grid.scrollTo(x, term && state.auto && !paused ? 0 : y);
+  if (previousUrl && previousUrl === $("reader")?.dataset.url && previousTop)
+    root.querySelector("aside")!.scrollTop = previousTop;
   grid.onscroll = () => {
     if (term && grid.scrollTop > 1 && !paused) {
       paused = true;
@@ -700,6 +738,7 @@ function render() {
     if (expand && !stocks && !state.read.includes(r.identity))
       state.read = [...state.read.slice(-4999), r.identity];
     update();
+    if (expand && !stocks) void readArticle(r);
     $("grid").focus({ preventScroll: true });
     if (!expand)
       document
@@ -733,6 +772,7 @@ function render() {
     el.onclick = (e) => {
       if (
         !stocks &&
+        detail &&
         lastClick.uid === rows[n].uid &&
         Date.now() - lastClick.time < 450
       ) {
@@ -834,6 +874,11 @@ function render() {
     render();
   });
   click("open", () => openLink(selected.url));
+  click("retryArticle", () => void readArticle(selected));
+  click("expandArticle", () => {
+    readingWide = !readingWide;
+    render();
+  });
   click("discuss", () => openLink(selected.discussion));
   if (stocks) {
     root.querySelector("form")!.onsubmit = (e) => e.preventDefault();

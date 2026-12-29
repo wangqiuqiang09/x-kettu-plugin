@@ -21,6 +21,7 @@ test("真实来源、工作表和本地行情", async (t) => {
   });
   page.setDefaultTimeout(5000);
   const errors = [];
+  const articles = [];
   page.on("pageerror", (e) => errors.push(e.message));
   const request = hnClient(t);
   const boards = new Map(),
@@ -29,7 +30,8 @@ test("真实来源、工作表和本地行情", async (t) => {
     currentBoard,
     blocked = 0;
   await page.exposeFunction("call", async (op, key, value) => {
-    if (op === "get") {
+    if (op === "get" || op === "article") {
+      if (op === "article") articles.push(key);
       if (key.startsWith("https://hacker-news.firebaseio.com/")) {
         const story = key.match(/item\/(\d+)\.json$/);
         const offline =
@@ -57,10 +59,12 @@ test("真实来源、工作表和本地行情", async (t) => {
       }
       const response = await fetch(key, {
         headers: { "Accept-Encoding": "gzip" },
+        credentials: "omit",
         signal: AbortSignal.timeout(15000),
       });
       return {
         status: response.status,
+        type: response.headers.get("content-type"),
         parts: [Buffer.from(await response.arrayBuffer()).toString("base64")],
       };
     }
@@ -74,7 +78,11 @@ test("真实来源、工作表和本地行情", async (t) => {
   });
   const read = (path) => readFile(path, "utf8");
   const source = ts.transpile(
-    (await read("src/data.ts")) + "\n" + (await read("src/app.ts")),
+    (await read("src/data.ts")) +
+      "\n" +
+      (await read("src/reader.ts")) +
+      "\n" +
+      (await read("src/app.ts")),
     { target: ts.ScriptTarget.ES2022 },
   );
   async function start() {
@@ -194,6 +202,56 @@ test("真实来源、工作表和本地行情", async (t) => {
   assert.deepEqual(restored.report.ids, boards.get("Top"));
   assert.equal(await page.locator('[data-retry="Top"]').count(), 0);
   console.log("重试恢复", restored.rows.length);
+  assert.deepEqual(articles, []);
+  await page.click('[data-tab="3"]');
+  await page.selectOption("#source", "IT之家");
+  await page.selectOption("#status", "未读");
+  const longItem = await page.evaluate(() =>
+    cache["IT之家"].rows.find((row) => row.feedText.length > 350),
+  );
+  await page.getByText(longItem.title, { exact: true }).first().click();
+  assert.equal(
+    await page.textContent("#reader .reader-text"),
+    longItem.feedText,
+  );
+  assert.equal(
+    await page.locator("#reader :is(img,iframe,script,a)").count(),
+    0,
+  );
+  await page.click("#expandArticle");
+  assert.ok((await page.locator("aside").boundingBox()).width > 320);
+  await page.click("#expandArticle");
+  await page.click("#close");
+  assert.equal(
+    await page.getByText(longItem.title, { exact: true }).count(),
+    0,
+  );
+  await page.click('[data-tab="6"]');
+  await page.selectOption("#source", "微博");
+  await page.click("tbody tr:first-child .title");
+  assert.match(await page.innerText("#reader"), /话题搜索/);
+  assert.deepEqual(articles, []);
+  await page.click('[data-tab="5"]');
+  await page.selectOption("#source", "东方财富");
+  const selectedUrl = await page.evaluate(() => cache["东方财富"].rows[0].url);
+  await page.click("tbody tr:first-child .title");
+  await page.waitForSelector("#reader .reader-text, #retryArticle", {
+    timeout: 20000,
+  });
+  assert.deepEqual(articles, [selectedUrl]);
+  assert.match(await page.innerText("#reader"), /^正文/);
+  const body = await page.textContent("#reader .reader-text");
+  assert.ok(body.length > 50);
+  console.log(
+    "IT之家 RSS、东方财富正文",
+    longItem.feedText.length,
+    body.length,
+  );
+  await page.click("#close");
+  await page.click("tbody tr:first-child .title");
+  assert.equal(await page.textContent("#reader .reader-text"), body);
+  assert.deepEqual(articles, [selectedUrl]);
+  await page.click("#close");
   await page.click('[data-tab="1"]');
   await page.click("#prev");
   await page.waitForSelector("td.title", { timeout: 20000 });

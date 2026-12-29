@@ -86,6 +86,7 @@ function parseFeed(key: string, body: string, date: string) {
           source: i.source.name,
           published_at: i.publishedAt ? stamp(Date.parse(i.publishedAt)) : null,
           summary: i.summary,
+          originalTitle: i.originalTitle,
         });
     }
   } else if (sources[key][2].startsWith(hot)) {
@@ -114,7 +115,7 @@ function parseFeed(key: string, body: string, date: string) {
       const read = (k: string) => item.querySelector(k)?.textContent || "";
       add(read("title"), read("link"), {
         published_at: stamp(Date.parse(read("pubDate"))),
-        summary: plain(read("description")).slice(0, 350),
+        feedText: feedText(read("description")),
       });
     }
   } else if (key === "频道更新") {
@@ -128,6 +129,7 @@ function parseFeed(key: string, body: string, date: string) {
           id: a[2],
           source: "Linux.do",
           platform: "频道更新",
+          excerpt: feedText(part.match(/<pre\b[^>]*>(.*?)<\/pre>/s)?.[1] || ""),
           message_at: time ? stamp(Date.parse(time[1])) : null,
         });
     }
@@ -208,6 +210,7 @@ async function hnStory(
     title: item.title,
     url: clean(item.url) || discussion,
     discussion,
+    post: item.text ? feedText(item.text) : undefined,
     source: "HN",
     platform: key,
     rank,

@@ -79,6 +79,7 @@ function parseFeed(key, body, date) {
                     source: i.source.name,
                     published_at: i.publishedAt ? stamp(Date.parse(i.publishedAt)) : null,
                     summary: i.summary,
+                    originalTitle: i.originalTitle,
                 });
         }
     }
@@ -107,7 +108,7 @@ function parseFeed(key, body, date) {
             const read = (k) => item.querySelector(k)?.textContent || "";
             add(read("title"), read("link"), {
                 published_at: stamp(Date.parse(read("pubDate"))),
-                summary: plain(read("description")).slice(0, 350),
+                feedText: feedText(read("description")),
             });
         }
     }
@@ -120,6 +121,7 @@ function parseFeed(key, body, date) {
                     id: a[2],
                     source: "Linux.do",
                     platform: "频道更新",
+                    excerpt: feedText(part.match(/<pre\b[^>]*>(.*?)<\/pre>/s)?.[1] || ""),
                     message_at: time ? stamp(Date.parse(time[1])) : null,
                 });
         }
@@ -190,6 +192,7 @@ async function hnStory(key, slot, get) {
         title: item.title,
         url: clean(item.url) || discussion,
         discussion,
+        post: item.text ? feedText(item.text) : undefined,
         source: "HN",
         platform: key,
         rank,
@@ -379,6 +382,146 @@ function query(sql, table, allowed) {
         limit: m[8] ? Number(m[8]) : Infinity,
     };
 }
+function textFragment(source) {
+    // 模板内容不挂到页面上，避免外站的图片、脚本和 iframe 发起请求。
+    const template = document.createElement("template");
+    template.innerHTML = source;
+    const tree = template.content;
+    tree
+        .querySelectorAll("script, style, noscript, iframe, object, embed, svg, form, button, [hidden], [aria-hidden=true]")
+        .forEach((el) => el.remove());
+    return tree;
+}
+function paragraphs(root) {
+    root
+        .querySelectorAll("br, p, div, li, blockquote, pre, h1, h2, h3, h4, h5, h6, section, tr")
+        .forEach((el) => el.after("\n"));
+    return (root.textContent || "")
+        .split(/\r?\n/)
+        .map((s) => s.replace(/\s+/g, " ").trim())
+        .filter(Boolean)
+        .join("\n\n");
+}
+function feedText(html) {
+    return paragraphs(textFragment(html));
+}
+function extractArticle(html) {
+    const tree = textFragment(html);
+    tree
+        .querySelectorAll("nav, footer, aside, .comments, #comments, .related, .advertisement, .share, .sidebar, [role=navigation]")
+        .forEach((el) => el.remove());
+    const hint = (tree.textContent || "").trim().slice(0, 400);
+    if (/正在进行安全检测|请完成安全验证|just a moment\.\.\.|verify you are human|enable javascript and cookies to continue/i.test(hint))
+        throw Error("来源需要浏览器验证");
+    const known = tree.querySelector("#ContentBody, #artibody, .new-content, #paragraph, .article-content__content, [itemprop=articleBody], .available-content, .cooked, .fatitem .toptext, .RichContent-inner");
+    const scores = new Map();
+    if (!known) {
+        for (const block of tree.querySelectorAll("p, pre, blockquote, li")) {
+            const length = block.textContent?.trim().length || 0;
+            if (length < 24 || block.closest("header,a"))
+                continue;
+            const linked = [...block.querySelectorAll("a")].reduce((n, link) => n + (link.textContent?.length || 0), 0);
+            const weight = Math.min(length - linked, 800);
+            if (weight < 20)
+                continue;
+            const parent = block.parentElement;
+            if (!parent)
+                continue;
+            scores.set(parent, (scores.get(parent) || 0) + weight);
+            const article = parent.closest("article, .post-content, .entry-content, .article-body, .markdown-body");
+            if (article && parent !== article)
+                scores.set(article, (scores.get(article) || 0) + weight);
+        }
+    }
+    const best = [...scores].sort((a, b) => b[1] - a[1])[0]?.[0];
+    const target = known || best || tree.querySelector("article, main, [role=main]");
+    const text = target
+        ? paragraphs(target)
+        : tree.querySelectorAll("p").length > 1
+            ? paragraphs(tree)
+            : "";
+    if (text.length < (known ? 10 : 80))
+        throw Error("页面未提供可提取的公开正文");
+    return text;
+}
+function embedded(row) {
+    if (row.feedText)
+        return { label: "RSS 正文", text: row.feedText };
+    if (row.post && row.url === row.discussion)
+        return { label: "HN 原帖", text: row.post };
+}
+function isTopic(row) {
+    return row.board === "微博" || row.board === "百度";
+}
+const readings = new Map();
+let readingUrl = "";
+let readingError = "";
+let readingWide = false;
+let requestNumber = 0;
+function readingMarkup(row) {
+    const article = embedded(row) || readings.get(row.url);
+    const section = (label, text) => '<div class="reader-label">' +
+        esc(label) +
+        '</div><div class="reader-text">' +
+        esc(text) +
+        "</div>";
+    if (article)
+        return section(article.label, article.text);
+    if (isTopic(row))
+        return "该热榜提供话题搜索链接，可在浏览器中查看相关报道。";
+    const status = row.url !== readingUrl
+        ? ""
+        : readingError
+            ? '<div class="reader-error">' +
+                esc(readingError) +
+                " " +
+                btn("retryArticle", "重试正文") +
+                "</div>"
+            : "正在读取原文…";
+    return ((row.excerpt ? section("频道摘录", row.excerpt) : "") +
+        (row.post ? section("HN 发帖内容", row.post) : "") +
+        (row.originalTitle ? section("来源原文摘录", row.originalTitle) : "") +
+        (row.summary ? section("来源摘要", row.summary) : "") +
+        status);
+}
+async function readArticle(row) {
+    if (embedded(row) || isTopic(row) || readings.has(row.url))
+        return;
+    const number = ++requestNumber;
+    readingUrl = row.url;
+    readingError = "";
+    function show() {
+        const panel = $("reader");
+        if (!panel || panel.dataset.url !== row.url || number !== requestNumber)
+            return;
+        panel.innerHTML = readingMarkup(row);
+        click("retryArticle", () => void readArticle(row));
+    }
+    show();
+    try {
+        const url = clean(row.url);
+        if (!url)
+            throw Error("原文链接无效");
+        const text = await fetchText(url, true);
+        if (number !== requestNumber)
+            return;
+        const body = extractArticle(text);
+        if (readings.size >= 20)
+            readings.delete(readings.keys().next().value);
+        readings.set(url, {
+            label: row.board === "AITNT" ? "AITNT 正文" : "正文",
+            text: body,
+        });
+    }
+    catch (error) {
+        if (number !== requestNumber)
+            return;
+        readingError = String(error)
+            .replace(/^Error:\s*/, "")
+            .slice(0, 140);
+    }
+    show();
+}
 const pending = new Map();
 let seq = 0;
 kettu.onMessage((m) => {
@@ -461,23 +604,48 @@ function save() {
             $("notice").textContent = notice;
     }), 100);
 }
-async function fetchText(url) {
+async function fetchText(url, article) {
     const host = new URL(url).hostname;
     if (pause[host] > Date.now())
         throw Error("限流至 " + stamp(pause[host]));
-    const { status, retry, parts } = await call("get", url);
+    const { status, retry, parts, type } = await call(article ? "article" : "get", url);
     if (status === 429) {
         pause[host] =
             Date.now() +
                 (Number(retry) * 1000 || Date.parse(retry) - Date.now() || 60000);
         throw Error("限流至 " + stamp(pause[host]));
     }
+    if (article && (status === 401 || status === 403))
+        throw Error("来源拒绝匿名访问（HTTP " + status + "），请用浏览器查看");
     if (status !== 200)
         throw Error("HTTP " + status);
     const bytes = Uint8Array.from(parts.map((p) => atob(p)).join(""), (c) => c.charCodeAt(0));
-    if (bytes[0] === 31 && bytes[1] === 139)
-        return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
-    return new TextDecoder().decode(bytes);
+    let data = bytes;
+    if (bytes[0] === 31 && bytes[1] === 139) {
+        const reader = new Blob([bytes])
+            .stream()
+            .pipeThrough(new DecompressionStream("gzip"))
+            .getReader();
+        const chunks = [];
+        let length = 0;
+        for (;;) {
+            const { value, done } = await reader.read();
+            if (done)
+                break;
+            length += value.byteLength;
+            if (length > 5_000_000) {
+                await reader.cancel();
+                throw Error("页面过大，请用浏览器查看");
+            }
+            chunks.push(value);
+        }
+        data = new Uint8Array(await new Blob(chunks).arrayBuffer());
+    }
+    const encoding = /charset\s*=\s*["']?(gb2312|gbk|gb18030|big5)/i.exec(type + " " + new TextDecoder().decode(data.subarray(0, 2048)))?.[1];
+    const text = new TextDecoder(encoding).decode(data);
+    return article && /^text\/plain\b/i.test(type)
+        ? "<article><pre>" + esc(text) + "</pre></article>"
+        : text;
 }
 const interval = (k) => sources[k][1] * 60000;
 function persistCache(k) {
@@ -552,7 +720,7 @@ async function refresh(k, force) {
         return;
     loading.add(id);
     try {
-        const run = () => collect(k, date, fetchText);
+        const run = () => collect(k, date, (url) => fetchText(url, false));
         const task = sources[k][0] === 2 ? hnQueue.then(run) : run();
         if (sources[k][0] === 2)
             hnQueue = task.then(() => { }, () => { });
@@ -671,6 +839,8 @@ function jump(tab) {
 let lastClick = { uid: "", time: 0 };
 function render() {
     rememberScroll();
+    const previousUrl = $("reader")?.dataset.url;
+    const previousTop = root.querySelector("aside")?.scrollTop;
     if (hidden) {
         if (!$("progress")) {
             root.className = "business";
@@ -721,7 +891,8 @@ function render() {
             : f.status === "全部状态" ||
                 (f.status === "收藏"
                     ? state.stars.includes(r.identity)
-                    : state.read.includes(r.identity) === (f.status === "已读"))) &&
+                    : state.read.includes(r.identity) === (f.status === "已读") ||
+                        (f.status === "未读" && detail && f.uid === r.uid))) &&
         (!sql?.where || String(r[sql.where]) === sql.equals));
     const order = sql?.order || f.order, dir = sql?.order ? sql.dir : f.dir;
     if (order) {
@@ -932,23 +1103,32 @@ function render() {
                 : "") +
             "</div>" +
             (info
-                ? "<aside>" +
-                    btn("close", "收起 ×") +
+                ? (stocks
+                    ? "<aside>"
+                    : '<aside class="reading' + (readingWide ? " wide" : "") + '">') +
                     (stocks
-                        ? fields
-                            .map((k) => "<p>" + labels[k] + "　" + esc(selected[k]) + "</p>")
-                            .join("")
-                        : btn("star", state.stars.includes(selected.identity) ? "取消收藏" : "☆ 收藏") +
+                        ? btn("close", "收起 ×") +
+                            fields
+                                .map((k) => "<p>" + labels[k] + "　" + esc(selected[k]) + "</p>")
+                                .join("")
+                        : '<div class="reading-tools">' +
+                            btn("close", "收起 ×") +
+                            btn("expandArticle", readingWide ? "还原" : "放大") +
+                            btn("open", isTopic(selected) ? "查看话题 ↗" : "浏览器打开 ↗") +
+                            btn("star", state.stars.includes(selected.identity) ? "取消收藏" : "☆ 收藏") +
+                            (selected.discussion && selected.url !== selected.discussion
+                                ? btn("discuss", "讨论 ↗")
+                                : "") +
+                            "</div>" +
                             "<h4>" +
                             esc(selected.title) +
                             "</h4>" +
                             esc(selected.origins.join(" / ")) +
-                            "<p>" +
-                            esc(selected.summary || "") +
-                            "</p>" +
-                            btn("open", selected.board === "AITNT" ? "AITNT 详情 ↗" : "打开原文 ↗") +
-                            (selected.discussion ? btn("discuss", "讨论 ↗") : "") +
-                            "<p>" +
+                            '<div id="reader" aria-live="polite" data-url="' +
+                            esc(selected.url) +
+                            '">' +
+                            readingMarkup(selected) +
+                            '</div><p class="source-url">' +
                             esc(selected.url) +
                             "</p>采集 " +
                             esc(selected.snapshot) +
@@ -991,6 +1171,8 @@ function render() {
             "</footer>";
     const grid = $("grid"), [x, y] = state.scroll[grid.dataset.key] || [0, 0];
     grid.scrollTo(x, term && state.auto && !paused ? 0 : y);
+    if (previousUrl && previousUrl === $("reader")?.dataset.url && previousTop)
+        root.querySelector("aside").scrollTop = previousTop;
     grid.onscroll = () => {
         if (term && grid.scrollTop > 1 && !paused) {
             paused = true;
@@ -1025,6 +1207,8 @@ function render() {
         if (expand && !stocks && !state.read.includes(r.identity))
             state.read = [...state.read.slice(-4999), r.identity];
         update();
+        if (expand && !stocks)
+            void readArticle(r);
         $("grid").focus({ preventScroll: true });
         if (!expand)
             document
@@ -1049,6 +1233,7 @@ function render() {
     root.querySelectorAll("[data-row]").forEach((el, n) => {
         el.onclick = (e) => {
             if (!stocks &&
+                detail &&
                 lastClick.uid === rows[n].uid &&
                 Date.now() - lastClick.time < 450) {
                 lastClick.time = 0;
@@ -1145,6 +1330,11 @@ function render() {
         render();
     });
     click("open", () => openLink(selected.url));
+    click("retryArticle", () => void readArticle(selected));
+    click("expandArticle", () => {
+        readingWide = !readingWide;
+        render();
+    });
     click("discuss", () => openLink(selected.discussion));
     if (stocks) {
         root.querySelector("form").onsubmit = (e) => e.preventDefault();

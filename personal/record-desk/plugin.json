@@ -2,28 +2,21 @@
   "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "record-desk",
   "displayName": "WORK-STUDY",
-  "version": "0.1.3",
-  "description": "Read public feeds and manage a local watchlist. Open links in your browser.",
+  "version": "0.1.4",
+  "description": "Read public feeds and articles on demand and manage a local watchlist.",
   "extensions": {
     "sh.kettu": {
       "format": 1,
       "api": 1,
       "title": "WORK-STUDY",
       "description": {
-        "en": "Read public feeds and open articles in your browser. Stocks stay local.",
-        "zh-CN": "从八个公开域名读取资讯，使用浏览器打开原文。自选股仅保存在本机。"
+        "en": "Refresh public feeds. Load public articles without sign-in when you open a row. Stocks stay local.",
+        "zh-CN": "刷新公开资讯。打开新闻详情时匿名读取公网原文，可用浏览器打开来源。自选股仅保存在本机。"
       },
       "script": "./sh.kettu/main.js",
       "permissions": [
         "system.open",
-        "network:hacker-news.firebaseio.com",
-        "network:www.ithome.com",
-        "network:m.aitntnews.com",
-        "network:hot.xhja.cn",
-        "network:t.me",
-        "network:finance.eastmoney.com",
-        "network:finance.sina.com.cn",
-        "network:aihot.news"
+        "network:*"
       ],
       "views": [
         {
