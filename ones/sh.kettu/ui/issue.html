@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="./ones.css" />
+    <title>ONES</title>
+  </head>
+  <body data-pane="overview">
+    <header>
+      <div class="bar">
+        <b id="state" class="pill info"></b>
+        <span id="key" class="key-code"></span>
+        <strong id="title" class="grow">ONES</strong>
+        <button id="start-btn" class="primary" type="button" hidden></button>
+      </div>
+      <div class="bar bar-wrap">
+        <div id="meta" class="bar bar-wrap grow"></div>
+        <button id="assign-btn" type="button" hidden></button>
+        <button id="reload" type="button">↻</button>
+        <button id="native" type="button"></button>
+        <button id="web" type="button">ONES ↗</button>
+      </div>
+      <nav id="mobile-nav" class="mobile-nav" role="tablist">
+        <button type="button" data-pane="overview" class="active"></button>
+        <button type="button" data-pane="comments"></button>
+        <button type="button" data-pane="workflow"></button>
+      </nav>
+    </header>
+    <div id="error" role="alert"></div>
+    <div id="notice" role="status"></div>
+    <div class="issue-split">
+      <div class="issue-main">
+        <section id="desc-card" class="card pane-overview">
+          <div class="card-head"><span id="desc-title"></span></div>
+          <div id="desc-body" class="card-body prose"></div>
+        </section>
+        <div id="long-fields" class="pane-overview"></div>
+        <section id="workflow-card" class="card pane-workflow" hidden>
+          <div class="card-head"><span id="workflow-title"></span><span id="workflow-hint" class="muted"></span></div>
+          <div id="workflow-body" class="card-body"></div>
+        </section>
+        <section id="comments-card" class="card pane-comments">
+          <div class="card-head"><span id="comments-title"></span></div>
+          <div id="comments-body" class="card-body"></div>
+        </section>
+      </div>
+      <aside class="issue-side">
+        <section class="card">
+          <div class="card-head"><span id="props-title"></span></div>
+          <div class="card-body"><dl id="props" class="props"></dl></div>
+        </section>
+        <section id="related-card" class="card" hidden>
+          <div class="card-head"><span id="related-title"></span></div>
+          <div id="related-body" class="card-body"></div>
+        </section>
+        <section id="attachments-card" class="card" hidden>
+          <div class="card-head"><span id="attachments-title"></span></div>
+          <div id="attachments-body" class="card-body"></div>
+        </section>
+      </aside>
+    </div>
+    <script src="./issue.js"></script>
+  </body>
+</html>

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="./ones.css" />
+    <title>ONES</title>
+  </head>
+  <body>
+    <header>
+      <div class="bar bar-wrap">
+        <b id="state" class="pill info">ONES</b>
+        <select id="project" class="grow" aria-label="Project"></select>
+        <button id="new-btn" class="primary" hidden></button>
+        <button id="reload" type="button">↻</button>
+        <button id="native" type="button"></button>
+        <button id="web" type="button">ONES ↗</button>
+      </div>
+      <nav id="tabs" role="tablist"></nav>
+    </header>
+    <div id="error" role="alert"></div>
+    <div id="notice" role="status"></div>
+    <section id="branch" aria-label="Branch work item"></section>
+    <main>
+      <div class="bar bar-wrap tools">
+        <input id="search" type="search" />
+        <div id="stage" class="seg" role="group">
+          <button type="button" data-stage="open" class="active"></button>
+          <button type="button" data-stage="done"></button>
+          <button type="button" data-stage="all"></button>
+        </div>
+        <button id="only-mine" type="button"></button>
+        <select id="sort" aria-label="Sort">
+          <option value="updated"></option>
+          <option value="priority"></option>
+          <option value="due"></option>
+        </select>
+        <span id="count" class="muted grow" style="text-align: right"></span>
+      </div>
+      <div id="subtypes" class="chips" hidden></div>
+      <div id="content" class="list-wrap"></div>
+    </main>
+    <script src="./board.js"></script>
+  </body>
+</html>

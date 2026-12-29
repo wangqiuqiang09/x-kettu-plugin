@@ -40,7 +40,8 @@
         "git.read",
         "sessions.summary",
         "projects.paths",
-        "sessions.start"
+        "sessions.start",
+        "system.open"
       ],
       "settings": [
         {
@@ -295,7 +296,9 @@
       "views": [
         {
           "id": "ones",
-          "kind": "page",
+          "kind": "custom",
+          "entry": "./sh.kettu/ui/board.html",
+          "fallback": "ones-native",
           "title": {
             "en": "ONES",
             "zh-CN": "ONES"
@@ -308,7 +311,27 @@
           "pane": true
         },
         {
+          "id": "ones-native",
+          "kind": "page",
+          "title": {
+            "en": "ONES",
+            "zh-CN": "ONES"
+          },
+          "icon": "list"
+        },
+        {
           "id": "issue",
+          "kind": "custom",
+          "entry": "./sh.kettu/ui/issue.html",
+          "fallback": "issue-native",
+          "title": {
+            "en": "Work item",
+            "zh-CN": "工作项"
+          },
+          "icon": "check"
+        },
+        {
+          "id": "issue-native",
           "kind": "page",
           "title": {
             "en": "Work item",

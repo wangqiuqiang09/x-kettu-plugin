@@ -139,7 +139,7 @@ const who = (/** @type {Ref | null | undefined} */ one) => one?.name?.trim() || 
 const plainText = (/** @type {string} */ text) => text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').replace(/\u00a0/g, ' ')
 /** When that was, in milliseconds; NaN when it says nothing. @param {number | string | null | undefined} time */
 function at(time) {
-  if (typeof time === 'number') return Number.isFinite(time) ? (time > 1e11 ? time : time * 1000) : NaN
+  if (typeof time === 'number') return Number.isFinite(time) ? (time > 1e14 ? Math.floor(time / 1000) : time > 1e11 ? time : time * 1000) : NaN
   return time ? Date.parse(String(time).replace(/([+-]\d\d)(\d\d)$/, '$1:$2')) : NaN
 }
 const pad = (/** @type {number} */ n) => String(n).padStart(2, '0')
@@ -415,8 +415,8 @@ function toMarkdown(html, { held = keeper(), drawn = false } = {}) {
   end()
   return back(out.join('\n').replace(/\n{3,}/g, '\n\n')).trim()
 }
-/** What is of no use to a reader, in either form: notes of the editor, and scripts. */
-const noise = /<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi
+/** What is of no use to a reader, in either form: doctypes, notes of the editor, and scripts. */
+const noise = /<!doctype[^>]*>|<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi
 /** The text of a work item or a comment as Markdown, whether ONES keeps it as HTML or as plain text. @param {string | null | undefined} text @param {{ held?: Keeper, drawn?: boolean }} [options] */
 const prose = (text, options) => (isHtml(text) ? toMarkdown(text, options) : plainText(String(text ?? '').replace(noise, '')).split('\n').map(literal).map(lead).join('\n').trim())
 
@@ -1078,11 +1078,18 @@ async function byNumber(project, number) {
   if (known && known.project?.id === project && Number(known.number) === number) return known
   return (await listed({ project, max: 10 })).list.find((one) => Number(one.number) === number) ?? null
 }
-/** The comments of a work item, the oldest first. @param {string} id @param {number} [timeoutMs] @returns {Promise<Comment[]>} */
-async function commentsOf(id, timeoutMs) {
-  const found = await ones(`/project/issues/${id}/comments${ask({ limit: 100 })}`, { timeoutMs })
+/** The comments of a work item, the oldest first, paginated up to `most`. @param {string} id @param {number} [timeoutMs] @param {number} [most] @returns {Promise<Comment[]>} */
+async function commentsOf(id, timeoutMs, most = 500) {
   /** @type {Comment[]} */
-  const list = Array.isArray(found?.list) ? found.list : []
+  const list = []
+  for (let cursor = ''; ; ) {
+    const found = await ones(`/project/issues/${id}/comments${ask({ limit: 100, cursor })}`, { timeoutMs })
+    const batch = Array.isArray(found?.list) ? found.list : []
+    list.push(...batch)
+    const end = String(found?.pageInfo?.endCursor ?? '')
+    if (found?.pageInfo?.hasNextPage !== true || !end || end === cursor || list.length >= most) break
+    cursor = end
+  }
   return list.slice().sort((a, b) => (at(a.createTime) || 0) - (at(b.createTime) || 0))
 }
 /** The changes of status a work item may go through now. @param {string} id @returns {Promise<{ id: string, name: string, end: string }[]>} */
@@ -1236,7 +1243,7 @@ function valueOf(field, value, people, say) {
   if (typeof value === 'object') return label(value)
   const text = String(value)
   // An option or a person that nothing names is no use to anybody.
-  if (!field && SHORT_ID.test(text)) return ''
+  if (!field && (SHORT_ID.test(text) || LONG_ID.test(text))) return ''
   return type === 15 || isHtml(text) ? prose(text) : text
 }
 /** The fields of a work item that its own properties do not show. @param {Issue} issue @param {FieldDef[]} directory @param {Person[]} people @param {Say} say */
@@ -1788,7 +1795,7 @@ async function newIssue({ params, locale }) {
 
 kettu.on('view.data', async (request) => {
   try {
-    if (request.view === 'issue') return await issuePage(request)
+    if (request.view === 'issue' || request.view === 'issue-native') return await issuePage(request)
     if (request.view === 'found') return await searchPage(request)
     if (request.view === 'new') return await newIssue(request)
     return await board(request)
@@ -1816,6 +1823,13 @@ async function startSession(id, place, locale) {
   return {}
 }
 
+/** Saves the picked ONES project for the open Kettu project. @param {string} row @param {ViewContext | undefined} context */
+async function savePick(row, context) {
+  const open = placeOf(context)?.project
+  const others = Object.entries(await picks()).filter(([name]) => name !== open && name !== 'last')
+  await kettu.call('storage.set', 'projects', Object.fromEntries([...others.slice(-198), ...(open ? [[open, row]] : []), ['last', row]]))
+}
+
 /** @param {ViewActionRequest} request @returns {Promise<ViewActionResult>} */
 async function act({ view, action, row = '', params, values = {}, context, locale }) {
   const say = words(locale)
@@ -1826,10 +1840,7 @@ async function act({ view, action, row = '', params, values = {}, context, local
   }
   if (action === 'use') {
     if (!LONG_ID.test(row)) return { error: say('noProject') }
-    // In the sidebar no project of Kettu is open that it could be kept for.
-    const open = placeOf(context)?.project
-    const others = Object.entries(await picks()).filter(([name]) => name !== open && name !== 'last')
-    await kettu.call('storage.set', 'projects', Object.fromEntries([...others.slice(-198), ...(open ? [[open, row]] : []), ['last', row]]))
+    await savePick(row, context)
     return { open: { view: 'ones', params: { project: row } } }
   }
   if (action === 'create') {
@@ -1838,7 +1849,7 @@ async function act({ view, action, row = '', params, values = {}, context, local
     const made = await read(id).catch(() => null)
     return { notice: say('created', { key: made ? keyOf(made) || id : id }), open: { view: 'issue', params: { id } } }
   }
-  const { id } = await issueFrom(view === 'issue' && !row ? params.id : row)
+  const { id } = await issueFrom((view === 'issue' || view === 'issue-native') && !row ? params.id : row)
   if (action === 'start') return startSession(id, placeOf(context) ?? (await recentPlace()), locale)
   if (action === 'assign') {
     const mine = await me()
@@ -1871,3 +1882,303 @@ kettu.on('view.action', async (request) => {
   }
 })
 kettu.on('action.run', () => ({ open: { view: 'ones' } }))
+
+
+// ---- Custom UI (GitLab-style workbench & detail)
+
+/** @param {Status | undefined} status */
+const isApprovalStatus = (status) => /待审批|审批中|待评审|评审中|待提交|approv|review/i.test(status?.name ?? '')
+/** Deterministic category for a project work item. @param {Issue} issue @returns {'bugs' | 'approvals' | 'tasks' | 'others'} */
+function classifyIssue(issue) {
+  const type = issue.issueType?.name ?? ''
+  if (/缺陷|bug|defect|fault|故障|来源问题|客诉问题/i.test(type)) return 'bugs'
+  if (/审批|评审|approval|review/i.test(type) || isApprovalStatus(issue.status)) return 'approvals'
+  if (/任务|task|sub-?task|check\s*list|测试|工时/i.test(type)) return 'tasks'
+  return 'others'
+}
+/** Semantic intent of a workflow transition. @param {string} name @param {string} endName @returns {'approve' | 'reject' | 'neutral'} */
+function classifyTransition(name, endName) {
+  const label = `${name} ${endName}`
+  if (/驳回|拒绝|打回|退回|不通过|重开|重新打开|reject|refuse|deny|reopen/i.test(label)) return 'reject'
+  if (/通过|同意|批准|确认|验证通过|完成|解决|approve|pass|accept|done|resolve/i.test(label)) return 'approve'
+  return 'neutral'
+}
+/** @param {Issue} issue */
+function cardOf(issue) {
+  return {
+    id: issue.id,
+    key: keyOf(issue),
+    title: clip(issue.title || keyOf(issue) || issue.id, 200),
+    status: clip(issue.status?.name ?? '', 40),
+    stage: stageOf(issue.status),
+    approvalStatus: isApprovalStatus(issue.status),
+    category: classifyIssue(issue),
+    type: clip(issue.issueType?.name ?? '', 40),
+    priority: clip(issue.priority?.name ?? '', 40),
+    severity: clip(issue.severityLevel?.value ?? issue.severityLevel?.name ?? '', 40),
+    assignee: issue.assignee ? clip(who(issue.assignee), 60) : '',
+    assigneeId: issue.assignee?.id ?? '',
+    due: dayOf(issue.dueDate),
+    updatedAt: at(issue.serverUpdateStamp ?? issue.createTime) || 0,
+  }
+}
+/** @param {Record<string, string>} params @param {ViewContext | undefined} context @param {string} locale */
+async function boardPayload(params, context, locale) {
+  if (!(await setting('server'))) return { needsSetup: true, projects: [], mineItems: [], projectItems: [], sprintItems: [] }
+  const place = placeOf(context) ?? (await recentPlace())
+  const [{ branch, hit, project: own }, token, picked] = await Promise.all([here(place), readToken(), picks()])
+  const pickedId = LONG_ID.test(params.project ?? '') ? params.project : own?.id ?? picked.last
+  const skip = () => Promise.resolve(null)
+  const asked = await Promise.allSettled([
+    projects(),
+    token ? me().catch(() => null) : skip(),
+    token ? searchIssues({ assignee: 'me', stage: 'open', limit: 100, route: 'list', timeoutMs: 20_000 }) : skip(),
+    pickedId ? sprintsOf(pickedId).then(current).catch(() => null) : skip(),
+    pickedId ? listed({ project: pickedId, max: 3 }) : skip(),
+    hit ? byNumber(hit.project.id, hit.number).catch(() => null) : skip(),
+  ])
+  const failed = asked.filter((one) => one.status === 'rejected')
+  if (failed.length && asked.every((one) => one.status === 'rejected' || one.value === null)) throw /** @type {PromiseRejectedResult} */ (failed[0]).reason
+  const [list, meRes, mine, iteration, allRes, branchRes] = /** @type {[PromiseSettledResult<Project[]>, PromiseSettledResult<string | null>, PromiseSettledResult<{ list: Issue[], more: boolean } | null>, PromiseSettledResult<Sprint | null>, PromiseSettledResult<{ list: Issue[], more: boolean } | null>, PromiseSettledResult<Issue | null>]} */ (asked)
+  const known = list.status === 'fulfilled' ? list.value : []
+  const project = known.find((one) => one.id === pickedId) ?? (pickedId ? { id: pickedId, name: pickedId } : null)
+  const sprint = iteration.status === 'fulfilled' ? iteration.value : null
+  const all = allRes.status === 'fulfilled' && allRes.value ? allRes.value.list.slice().sort((a, b) => (at(b.serverUpdateStamp ?? b.createTime) || 0) - (at(a.serverUpdateStamp ?? a.createTime) || 0)) : []
+  const warning = [list, mine, allRes].find((r) => r.status === 'rejected')
+  return {
+    needsSetup: false,
+    hasToken: Boolean(token),
+    meId: meRes.status === 'fulfilled' ? meRes.value : null,
+    branch: branch ?? '',
+    branchIssue: branchRes.status === 'fulfilled' && branchRes.value ? cardOf(branchRes.value) : null,
+    projects: known.filter((p) => !p.isArchive).map((p) => ({ id: p.id, name: p.name, identifier: p.identifier ?? '' })),
+    project: project ? { id: project.id, name: project.name, identifier: project.identifier ?? '' } : null,
+    sprint: sprint ? { id: sprint.id, name: clip(sprint.name, 40), range: [dayOf(sprint.startDate), dayOf(sprint.endDate)].filter(Boolean).join(' – ') } : null,
+    mineItems: mine.status === 'fulfilled' && mine.value ? mine.value.list.map(cardOf) : [],
+    projectItems: all.map(cardOf),
+    sprintItems: sprint ? all.filter((one) => one.sprint?.id === sprint.id).map(cardOf) : [],
+    warning: warning?.status === 'rejected' ? said(warning.reason, locale) : '',
+  }
+}
+/** @param {string} id @param {ViewContext | undefined} context @param {string} locale */
+async function issuePayload(id, context, locale) {
+  const say = words(locale)
+  const token = await readToken()
+  const [issue, given, ways, user, directory, people, allStatuses] = await Promise.all([
+    read(id),
+    commentsOf(id),
+    token ? transitionsOf(id).catch(() => []) : [],
+    token ? me().catch(() => null) : null,
+    fields().catch(() => []),
+    members().catch(() => []),
+    statuses().catch(() => []),
+  ])
+  await named()
+  const key = keyOf(issue) || id
+  const custom = customOf(issue, directory, people, say)
+  const place = placeOf(context)
+  /** @type {[string, string | undefined][]} */
+  const facts = [
+    [say('type'), issue.issueType?.name],
+    [say('priority'), issue.priority?.name],
+    [say('assignee'), issue.assignee ? who(issue.assignee) : say('nobody')],
+    [say('creator'), issue.creator && who(issue.creator)],
+    [say('solver'), issue.solver && who(issue.solver)],
+    [say('solution'), issue.solution?.value ?? issue.solution?.name],
+    [say('severity'), issue.severityLevel?.value ?? issue.severityLevel?.name],
+    [say('sprintOf'), issue.sprint?.name],
+    [say('epic'), issue.epic?.name],
+    [say('due'), dayOf(issue.dueDate)],
+    [say('plan'), [dayOf(issue.planStartDate), dayOf(issue.planEndDate)].filter(Boolean).join(' – ')],
+    [say('hours'), hoursOf(issue.timeEstimatedHour)],
+    [say('points'), Number.isFinite(issue.estimateStoryPoint) ? String(issue.estimateStoryPoint) : ''],
+    [say('progress'), Number.isFinite(issue.progress) ? `${issue.progress}%` : ''],
+    ...custom.filter(({ long }) => !long).slice(0, 12).map(({ name, text }) => /** @type {[string, string]} */ ([clip(name, 60), clip(text, 300)])),
+    [say('createdOn'), dayOf(issue.createTime)],
+    [say('updated'), dayOf(issue.serverUpdateStamp)],
+  ]
+  const statusOf = (/** @type {string | undefined} */ end) => allStatuses.find((one) => one.id === end)?.name ?? ''
+  return {
+    detail: {
+      id: issue.id,
+      key,
+      title: clip(issue.title || key, 280),
+      status: clip(issue.status?.name ?? '', 40),
+      statusId: issue.status?.id ?? '',
+      stage: stageOf(issue.status),
+      approvalStatus: isApprovalStatus(issue.status),
+      type: clip(issue.issueType?.name ?? '', 40),
+      priority: clip(issue.priority?.name ?? '', 40),
+      severity: clip(issue.severityLevel?.value ?? issue.severityLevel?.name ?? '', 40),
+      assignee: issue.assignee ? clip(who(issue.assignee), 60) : '',
+      project: clip(issue.project?.name ?? '', 80),
+      description: clip(prose(issue.description ?? issue.descriptionText), 19_900),
+      facts: facts.filter(([, value]) => Boolean(value)).map(([label, value]) => [label, clip(String(value), 300)]),
+      longFields: custom.filter(({ long }) => long).slice(0, 8).map(({ name, text }) => ({ name: clip(name, 80), text: clip(prose(text), 8_000) })),
+      related: [
+        ...(issue.parent?.id ? [{ id: issue.parent.id, name: clip(issue.parent.name ?? issue.parent.id, 200), role: say('parent') }] : []),
+        ...(issue.subIssues ?? []).slice(0, 50).map((one) => ({ id: one.id, name: clip(one.name ?? one.id, 200), role: say('subitem') })),
+      ],
+      attachments: (issue.attachments ?? []).slice(0, 30).map((one) => ({ id: one.id, name: clip(one.name, 160) })),
+      canWrite: Boolean(token),
+      canAssign: Boolean(user && issue.assignee?.id !== user),
+      startLabel: clip(place?.name && place.folder ? say('startIn', { project: place.name }) : say('start'), 60),
+    },
+    comments: given.map((one) => ({ id: one.id, author: clip(who(one.owner), 80), createdAt: at(one.createTime) || 0, text: clip(prose(one.text), 4_000) })),
+    transitions: ways.slice(0, 12).map((way) => {
+      const endName = statusOf(way.end) || way.name
+      return { id: way.id, name: way.name, end: way.end, endName, intent: classifyTransition(way.name, endName) }
+    }),
+  }
+}
+/** @type {Map<string, { generation: number, view: string, id: string }>} */
+const uiReaders = new Map()
+/** @type {Map<string, { issueId: string, fromId: string, from: string, to: string, transitionId: string, actionName: string, comment: string, alsoComment: boolean, intent: string }>} */
+const transitionTickets = new Map()
+let ticketSeq = 0
+
+/** @param {string} frame @param {{ generation: number, view: string, id: string }} reader @param {string} event @param {unknown} data */
+async function sendChunked(frame, reader, event, data) {
+  const json = JSON.stringify(data)
+  for (let i = 0; i < json.length; i += 90_000) {
+    if (uiReaders.get(frame) !== reader) return
+    await kettu.call('ui.postMessage', { generation: reader.generation, event, part: json.slice(i, i + 90_000), end: i + 90_000 >= json.length }, { frame })
+  }
+}
+
+/** @param {Record<string, any>} m @param {import('../../types/index.d.ts').UiMessage} req @param {(event: string, data: unknown) => Promise<void>} send */
+async function handleBoardMessage(m, { params, context, locale }, send) {
+  const { type } = m
+  if (type === 'load') return send('board', await boardPayload(params, context, locale))
+  if (type === 'native') return void (await kettu.call('ui.openView', 'ones-native', params))
+  if (type === 'web') {
+    const spot = await home()
+    const picked = LONG_ID.test(params.project ?? '') ? params.project : (await here(placeOf(context) ?? (await recentPlace())).catch(() => ({ project: null }))).project?.id ?? (await picks()).last
+    const url = `${spot.web || spot.server}/#/team/${spot.team}${picked ? `/project/${picked}` : ''}`
+    return void (await kettu.call('system.open', url))
+  }
+  if (type === 'switch-project') {
+    const project = String(m.project ?? '')
+    if (!LONG_ID.test(project)) throw new Error(words(locale)('noProject'))
+    await savePick(project, context)
+    return send('board', await boardPayload({ ...params, project }, context, locale))
+  }
+  if (type === 'open-issue') {
+    const id = String(m.id ?? '')
+    if (id) await kettu.call('ui.openView', 'issue', { id })
+    return
+  }
+  if (type === 'new-issue') {
+    const project = String(m.project ?? '')
+    if (LONG_ID.test(project)) await kettu.call('ui.openView', 'new', { project })
+    return
+  }
+  if (type === 'search-server') {
+    const text = String(m.query ?? '').trim()
+    if (!text) return
+    if (text.length > 1_000) throw new Error(words(locale)('tooLong'))
+    await kettu.call('ui.openView', 'found', Object.fromEntries((text.match(/[^]{1,200}/g) ?? []).map((part, index) => [`q${index}`, part])))
+    return
+  }
+  if (type === 'start') {
+    const { id } = await issueFrom(String(m.id ?? ''))
+    await startSession(id, placeOf(context) ?? (await recentPlace()), locale)
+  }
+}
+/** @param {Record<string, any>} m @param {import('../../types/index.d.ts').UiMessage} req @param {(event: string, data: unknown) => Promise<void>} send */
+async function handleIssueMessage(m, { params, context, locale }, send) {
+  const { type } = m
+  const say = words(locale)
+  const zh = locale === 'zh-CN'
+  if (type === 'native') return void (await kettu.call('ui.openView', 'issue-native', params))
+  if (type === 'open-issue') {
+    const target = String(m.id ?? '')
+    if (target) await kettu.call('ui.openView', 'issue', { id: target })
+    return
+  }
+  const { id } = await issueFrom(params.id)
+  if (type === 'load') return send('issue', await issuePayload(id, context, locale))
+  if (type === 'web') {
+    const [found, spot] = await Promise.all([read(id), home()])
+    return void (await kettu.call('system.open', addressOf(found, spot)))
+  }
+  if (type === 'start') return void (await startSession(id, placeOf(context) ?? (await recentPlace()), locale))
+  if (type === 'assign') {
+    const mine = await me()
+    if (!mine) throw new Error(NEEDS_ME)
+    await ones(`/project/issues/${id}`, { method: 'PUT', body: { assignee: mine } })
+    await changed()
+    await send('issue', await issuePayload(id, context, locale))
+    return send('notice', { text: say('assigned', { key: await namedKey(id) }) })
+  }
+  if (type === 'comment') {
+    const body = String(m.body ?? '').trim()
+    if (!body) throw new Error(zh ? '评论内容不能为空。' : 'The comment is empty.')
+    if (body.length > 60_000) throw new Error(zh ? '评论过长，最多 60,000 字符。' : 'The comment is too long (max 60,000 characters).')
+    await ones(`/project/issues/${id}/comments`, { method: 'POST', body: { text: body } })
+    await changed()
+    const fresh = await commentsOf(id)
+    await send('comments', fresh.map((one) => ({ id: one.id, author: clip(who(one.owner), 80), createdAt: at(one.createTime) || 0, text: clip(prose(one.text), 4_000) })))
+    return send('notice', { text: say('sent', { key: await namedKey(id) }) })
+  }
+  if (type === 'discard-transition') return void transitionTickets.delete(String(m.ticket ?? ''))
+  if (type === 'preview-transition') {
+    const [found, ways, allStatuses] = await Promise.all([read(id), transitionsOf(id), statuses().catch(() => [])])
+    const way = ways.find((one) => one.id === String(m.transitionId ?? ''))
+    if (!way) throw new Error(zh ? '当前状态已变化，请刷新后再试。' : 'Status changed; refresh and try again.')
+    const to = allStatuses.find((one) => one.id === way.end)?.name ?? way.name
+    const comment = String(m.comment ?? '').trim()
+    if (comment.length > 60_000) throw new Error(zh ? '审批意见过长，最多 60,000 字符。' : 'Comment is too long (max 60,000 characters).')
+    const ticket = `tr-${Date.now()}-${++ticketSeq}`
+    const entry = { issueId: id, fromId: found.status?.id ?? '', from: found.status?.name ?? '', to, transitionId: way.id, actionName: way.name, comment, alsoComment: Boolean(m.alsoComment), intent: classifyTransition(way.name, to) }
+    transitionTickets.set(ticket, entry)
+    if (transitionTickets.size > 32) transitionTickets.delete(transitionTickets.keys().next().value ?? '')
+    return send('preview', { ticket, ...entry })
+  }
+  if (type === 'submit-transition') {
+    const key = String(m.ticket ?? '')
+    const ticket = transitionTickets.get(key)
+    if (!ticket || ticket.issueId !== id) throw new Error(zh ? '确认票据已失效，请重新预览。' : 'Confirmation expired. Preview again.')
+    const [found, ways] = await Promise.all([read(id), transitionsOf(id)])
+    if ((found.status?.id ?? '') !== ticket.fromId || !ways.some((w) => w.id === ticket.transitionId)) {
+      transitionTickets.delete(key)
+      throw new Error(zh ? '工作项状态已被他人更新，已取消提交，请刷新核对。' : 'Work item status changed elsewhere. Refresh before submitting.')
+    }
+    await ones(`/project/issues/${id}${ask({ action: 'executeWorkflow' })}`, { method: 'POST', body: { id: ticket.transitionId, ...(ticket.comment ? { comment: [{ contentType: 1, text: ticket.comment }] } : {}) } })
+    transitionTickets.delete(key)
+    let warn = ''
+    if (ticket.alsoComment && ticket.comment) {
+      await ones(`/project/issues/${id}/comments`, { method: 'POST', body: { text: `[${ticket.actionName}] ${ticket.comment}` } }).catch(() => {
+        warn = zh ? '状态已流转，但同步发表评论失败，可在下方评论区重试。' : 'Status updated, but posting the follow-up comment failed.'
+      })
+    }
+    await changed()
+    const payload = await issuePayload(id, context, locale)
+    await send('transitioned', { issue: payload })
+    return send('notice', { text: warn || say('moved', { key: payload.detail.key, status: payload.detail.status }), warn: Boolean(warn) })
+  }
+}
+
+kettu.on('ui.message', async (req) => {
+  const { view, params, frame, locale, message: raw } = req
+  if (!['ones', 'issue'].includes(view) || !raw || typeof raw !== 'object') return
+  const m = /** @type {Record<string, any>} */ (raw)
+  const generation = Number(m.generation)
+  if (!Number.isSafeInteger(generation) || generation <= 0) return
+  const id = String(params.id ?? params.project ?? '')
+  const prev = uiReaders.get(frame)
+  if (m.type === 'load' && (!prev || generation > prev.generation)) {
+    uiReaders.set(frame, { generation, view, id })
+    if (uiReaders.size > 64) uiReaders.delete(uiReaders.keys().next().value ?? '')
+  }
+  const reader = uiReaders.get(frame)
+  if (!reader || reader.generation !== generation || reader.view !== view) return
+  /** @param {string} event @param {unknown} data */
+  const send = (event, data) => sendChunked(frame, reader, event, data)
+  try {
+    if (view === 'ones') await handleBoardMessage(m, req, send)
+    else await handleIssueMessage(m, req, send)
+  } catch (error) {
+    await send(m.type === 'load' ? 'error' : 'failure', said(error, locale))
+  }
+})
