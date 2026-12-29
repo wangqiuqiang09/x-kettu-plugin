@@ -615,6 +615,14 @@
           "pane": true
         },
         {
+          "id": "changes",
+          "kind": "custom",
+          "fallback": "item",
+          "entry": "./sh.kettu/ui/index.html",
+          "title": { "en": "Merge request", "zh-CN": "合并请求" },
+          "icon": "pull-request"
+        },
+        {
           "id": "item",
           "kind": "detail",
           "title": {

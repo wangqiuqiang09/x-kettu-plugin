@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="./changes.css" />
+    <title>GitLab</title>
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <b id="state"></b><strong id="title">GitLab</strong><button id="merge" class="primary" hidden></button>
+      </div>
+      <div class="bar">
+        <code id="branches"></code><button id="reload">↻</button><button id="native"></button
+        ><button id="web">GitLab ↗</button>
+      </div>
+      <div id="blocked"></div>
+      <nav>
+        <button id="about"></button><button id="changes" class="active"></button><button id="discussions"></button
+        ><span id="totals"></span>
+      </nav>
+    </header>
+    <div id="error"></div>
+    <section id="overview" hidden></section>
+    <section id="threads" hidden>
+      <button id="review"></button>
+      <div id="notes"></div>
+    </section>
+    <main>
+      <div class="bar tools">
+        <button id="toggle">☰</button><input id="search" type="search" /><span id="count"></span
+        ><button id="fold"></button>
+      </div>
+      <div id="split">
+        <aside></aside>
+        <article></article>
+      </div>
+    </main>
+    <script src="./changes.js"></script>
+  </body>
+</html>

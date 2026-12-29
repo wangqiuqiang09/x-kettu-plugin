@@ -836,7 +836,8 @@ const rows = (project, list, kind, locale, group) => {
       badges: badges(item, locale),
       ...ago(item.updated_at, locale),
       actions: [
-        { id: 'read', label: say('read'), open: { view: 'item', params: { id } } },
+        { id: 'read', label: say('read'), open: { view: kind === 'merge' ? 'changes' : 'item', params: { id } } },
+        ...(kind === 'merge' ? [{ id: 'native', label: locale === 'zh-CN' ? '原生详情' : 'Native details', open: { view: 'item', params: { id } } }] : []),
         { id: 'browse', label: say('browse'), icon: /** @type {const} */ ('globe') },
       ],
     }
@@ -1057,7 +1058,7 @@ async function mergePage({ params, locale }) {
   const mr = await gitlab(pathOf(ref))
   const state = await mergeState(ref, mr, locale)
   const { server, fields, blockers, adjustable, squash, remove, flagText } = state
-  const cancel = { id: 'cancel', label: zh ? '取消' : 'Cancel', open: { view: 'item', params: { id: params.id } } }
+  const cancel = { id: 'cancel', label: zh ? '取消' : 'Cancel', open: { view: 'changes', params: { id: params.id } } }
   /** @type {PageBlock[]} */
   const blocks = [
     { type: 'heading', text: clip(params.id, 200) },
@@ -1066,13 +1067,13 @@ async function mergePage({ params, locale }) {
       'Squash  ' + flagText(squash), (zh ? '删除源分支  ' : 'Remove source branch  ') +
       (remove === undefined ? (zh ? '沿用 GitLab 设置' : 'Use GitLab settings') : flagText(remove))].join('\n') },
   ]
-  const key = 'merge-' + mr.target_project_id + '-' + mr.iid + '-' + mr.sha
+  const key = 'merge-' + encodeURIComponent(state.server) + '-' + mr.target_project_id + '-' + mr.iid + '-' + mr.sha
   const last = !blockers.length && await kettu.call('storage.get', key)
   if (last === server && mr.state === 'opened') blockers.push(zh ? '已提交，请刷新核实结果' : 'Submitted. Refresh to check the result.')
   if (blockers.length) blocks.push({ type: 'notice', tone: 'warning', text: blockers.join(' · ') })
   else {
     const ticket = 'confirm-' + mr.target_project_id + '-' + Date.now() + '-' + ++draftNumber
-    await kettu.call('storage.set', 'pending-' + mr.target_project_id + '-' + mr.iid, [ticket, state.snapshot])
+    await kettu.call('storage.set', 'pending-' + encodeURIComponent(await site()) + '-' + mr.target_project_id + '-' + mr.iid, [ticket, state.snapshot])
     /** @type {import('../../types/index.d.ts').PageFormField[]} */
     const options = []
     if (adjustable) options.push({ key: 'squash', label: 'Squash', type: 'switch', value: squash })
@@ -1091,16 +1092,16 @@ async function submitMerge({ params, action, values, locale }) {
   const ref = await reviewRef({ merge_request: params.id }, {})
   const path = pathOf(ref)
   if (action.startsWith('discard-')) {
-    const pending = 'pending-' + action.split('-')[2] + '-' + ref.number
+    const pending = 'pending-' + encodeURIComponent(await site()) + '-' + action.split('-')[2] + '-' + ref.number
     const ticket = await kettu.call('storage.get', pending)
     if (Array.isArray(ticket) && action === 'discard-' + ticket[0]) await kettu.call('storage.delete', pending)
-    return { open: { view: 'item', params: { id: params.id } } }
+    return { open: { view: 'changes', params: { id: params.id } } }
   }
   const mr = await gitlab(path)
-  const pending = 'pending-' + mr.target_project_id + '-' + mr.iid
+  const pending = 'pending-' + encodeURIComponent(await site()) + '-' + mr.target_project_id + '-' + mr.iid
   const state = await mergeState(ref, mr, locale)
-  const key = 'merge-' + mr.target_project_id + '-' + mr.iid + '-' + mr.sha
-  const open = { view: 'item', params: { id: params.id } }
+  const key = 'merge-' + encodeURIComponent(state.server) + '-' + mr.target_project_id + '-' + mr.iid + '-' + mr.sha
+  const open = { view: 'changes', params: { id: params.id } }
   const stale = { open, notice: zh ? '合并条件已变化或确认已失效，请重新确认' : 'Conditions changed or confirmation expired. Review again.' }
   if (state.blockers.length || merging.has(key)) return stale
   merging.add(key)
@@ -1522,7 +1523,7 @@ async function act({ view, action, row = '', params, values, context, locale }) 
     const project = await projectFor(params.project, null)
     const item = await createMerge(project, values ?? {})
     const name = nameOf({ project, kind: 'merge', number: String(item.iid) })
-    return { notice: say('opened', { name }), open: { view: 'item', params: { id: name } } }
+    return { notice: say('opened', { name }), open: { view: 'changes', params: { id: name } } }
   }
   if (action === 'browse') {
     if (view === 'pipeline' || row.startsWith('pipeline ')) {
@@ -1567,3 +1568,89 @@ kettu.on('view.action', async (request) => {
   }
 })
 kettu.on('action.run', () => ({ open: { view: 'gitlab' } }))
+
+/** @param {ReturnType<typeof versionData>} version @param {boolean} zh */
+function changesData(version, zh) {
+  const { base_sha, start_sha, head_sha } = version
+  const files = version.files.map(file => {
+    const rows = patchRows(file)
+    const known = rows.length || (file.renamed_file && file.diff === '' && !file.binary && !file.collapsed && !file.too_large && !file.truncated)
+    return { path: diffPath(file), old_path: file.old_path, new_path: file.new_path,
+      summary: diffSummary(file, rows, zh), added: known ? rows.filter(r => !r.old_line).length : null,
+      removed: known ? rows.filter(r => !r.new_line).length : null, rows }
+  })
+  return { version: String(version.id), refs: [base_sha, start_sha, head_sha].join('-'), overflow: version.overflow, files }
+}
+
+/** @type {Map<string, { generation: number, server: string, id: string, preview?: string, version?: string, refs?: string }>} */
+const readers = new Map()
+kettu.on('ui.message', async ({ view, params, frame, locale, message }) => {
+  if (view !== 'changes' || !message || typeof message !== 'object') return
+  const m = /** @type {Record<string, any>} */ (message)
+  const { generation, type } = m
+  if (!positive(generation)) return
+  const id = params.id
+  const server = await site()
+  const previous = readers.get(frame)
+  if (type === 'load' && (!previous || generation > previous.generation)) {
+    readers.set(frame, { generation, server, id })
+    if (readers.size > 64) readers.delete(readers.keys().next().value ?? '')
+  }
+  const reader = readers.get(frame)
+  if (!reader || reader.generation !== generation || reader.id !== id) return
+  /** @param {string} event @param {unknown} data */
+  async function send(event, data) {
+    const json = JSON.stringify(data)
+    for (let i = 0; i < json.length; i += 90000) {
+      if (readers.get(frame) !== reader) return
+      await kettu.call('ui.postMessage', { generation, event, part: json.slice(i, i + 90000), end: i + 90000 >= json.length }, { frame })
+    }
+  }
+  try {
+    if (reader.server !== server) throw new Error(STALE)
+    const ref = await reviewRef({ merge_request: id }, {})
+    if (type === 'native' || type === 'merge' || type === 'review') {
+      await kettu.call('ui.openView', type === 'native' ? 'item' : type, type === 'review' ? { id, mode: 'threads' } : { id })
+      return
+    }
+    if (type === 'web') {
+      await kettu.call('system.open', server + '/' + ref.project + '/-/merge_requests/' + ref.number + '/diffs')
+      return
+    }
+    if (type === 'load') {
+      const mr = await gitlab(pathOf(ref))
+      const checks = mr.state === 'opened' ? await mergeState(ref, mr, locale) : null
+      await send('info', { id, title: mr.title, state: stateOf(mr, locale).text, open: !!checks,
+        branches: mr.source_branch + ' → ' + mr.target_branch, description: mr.description, blockers: checks?.blockers,
+        fields: checks?.fields, pipeline: mr.head_pipeline?.status, write: !!(await readToken()) })
+      try {
+        const data = changesData(await currentDiff(ref, undefined), locale === 'zh-CN')
+        if (await site() !== server) throw new Error(STALE)
+        reader.version = data.version
+        reader.refs = data.refs
+        await send('index', { ...data, files: data.files.map(({ rows, ...meta }) => meta) })
+        for (const [file, entry] of data.files.entries()) {
+          if (readers.get(frame) !== reader) return
+          await send('rows', { file, rows: entry.rows })
+        }
+      } catch (error) { await send('error', said(error, locale)) }
+      for (let page = 1; readers.get(frame) === reader; page++) {
+        const threads = await discussions(ref, page, 50)
+        await send('threads', threads.map(t => ({ id: t.id, notes: t.notes.map((/** @type {any} */ n) =>
+          ({ author: who(n.author), body: n.body, position: n.position, resolved: n.resolved })) })))
+        if (threads.length < 50) break
+      }
+      return
+    }
+    if (!['preview', 'submit', 'discard'].includes(type)) return
+    const preview = type === 'preview'
+    if (!preview && (!reader.preview || m.key !== reader.preview)) throw new Error(STALE)
+    if (preview && (m.version !== reader.version || m.refs !== reader.refs || ![m.version, m.refs, m.body].every(v => typeof v === 'string') ||
+        !Number.isSafeInteger(m.file) || !Number.isSafeInteger(m.line))) throw new Error(INVALID)
+    const result = await reviewAction({ view: 'review', locale, action: type + '-review',
+      params: preview ? { id, mode: 'diff', version: m.version, refs: m.refs, file: String(m.file), line: String(m.line) }
+        : { id, preview: String(m.key) }, values: preview ? { body: m.body } : {} })
+    reader.preview = /** @type {Record<string,string>} */ (result.open.params).preview
+    await send(type, reader.preview ?? true)
+  } catch (error) { await send(type === 'load' ? 'error' : 'failure', said(error, locale)) }
+})
