@@ -61,6 +61,35 @@ body {
   color: var(--ink);
   font: 13px/1.5 system-ui, -apple-system, sans-serif;
 }
+.page {
+  display: contents;
+}
+.history {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 2px;
+}
+.history button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-color: transparent;
+}
+.history button:disabled {
+  opacity: 0.35;
+}
+.history svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#project {
+  min-width: min(160px, 55vw);
+}
 header {
   padding: 10px 16px 0;
   border-bottom: 1px solid var(--edge);
@@ -651,6 +680,19 @@ main {
   display: none;
 }
 @media (max-width: 720px) {
+  #issue-page header > .bar:first-child {
+    flex-wrap: wrap;
+  }
+  #title {
+    order: 1;
+    flex-basis: 100%;
+  }
+  #start-btn {
+    max-width: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
   header,
   header:has(.narrow-nav) {
     padding: 6px 10px 0;

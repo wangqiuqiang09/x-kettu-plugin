@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "ones",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "ONES work items beside your sessions and for agents",
   "author": {
     "name": "wangqiuqiang09",
@@ -327,7 +327,7 @@
           "id": "issue",
           "kind": "custom",
           "fallback": "issue-native",
-          "entry": "./sh.kettu/ui/issue.html",
+          "entry": "./sh.kettu/ui/board.html",
           "title": {
             "en": "Work item",
             "zh-CN": "工作项"

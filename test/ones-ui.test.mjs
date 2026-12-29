@@ -316,10 +316,11 @@ test('custom UI assets align with GitLab theme tokens, support locale/theme hook
   for (const token of ['--paper:', '--ink:', '--muted:', '--edge:', '--soft:', '--blue:', '--range:', '--green:', '--red:', '--amber:', '--purple:', '--add:', '--del:', '--key:', '--str:', ':root.dark', '@media (max-width: 720px)']) {
     assert.ok(css.includes(token), `missing CSS token/rule ${token}`)
   }
-  for (const file of ['board.js', 'issue.js']) {
+  for (const file of ['board.js', 'issue.js', 'navigation.js']) {
     const js = readFileSync(path.join(ROOT, 'ones/sh.kettu/ui', file), 'utf8')
     assert.ok(!js.includes('innerHTML'), `${file} must not use innerHTML`)
-    assert.ok(js.includes('onTheme'), `${file} must listen to theme changes`)
-    assert.ok(js.includes('onLocale'), `${file} must listen to locale changes`)
   }
+  const navigation = readFileSync(path.join(ROOT, 'ones/sh.kettu/ui/navigation.js'), 'utf8')
+  assert.match(navigation, /host\.onTheme\(/)
+  assert.match(navigation, /host\.onLocale/)
 })

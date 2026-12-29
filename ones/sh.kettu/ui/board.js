@@ -1,6 +1,5 @@
 'use strict'
-const host = typeof kettu === 'undefined' ? null : kettu
-let zh = !host || host.locale === 'zh-CN'
+let zh = true
 const tr = (cn, en) => (zh ? cn : en)
 const $ = (sel) => document.querySelector(sel)
 const el = (tag, text = '', cls = '') => {
@@ -10,8 +9,10 @@ const el = (tag, text = '', cls = '') => {
   return n
 }
 
-let generation = 0
-let parts = new Map()
+let navigation
+export function connect(controller) {
+  navigation = controller
+}
 let state = null
 let activeTab = 'mine'
 let scope = 'open'
@@ -20,8 +21,9 @@ let subtype = ''
 let sortBy = 'updated'
 let serverSearch = null
 let searching = false
+let current
 
-const send = (type, args = {}) => host?.postMessage({ type, generation, ...args })
+const send = (type, args) => navigation.send(type, args)
 
 const ICONS = { bug: '🐞', check: '✓', list: '☑', star: '★', flag: '⚑', tag: '•', user: '👤', folder: '▤' }
 const TABS = [
@@ -150,7 +152,7 @@ function renderBranch() {
     el('span', it.title, 'grow'),
   )
   const openBtn = el('button', tr('查看详情', 'Open'))
-  openBtn.onclick = () => send('open-issue', { id: it.id })
+  openBtn.onclick = () => navigation.openIssue(it.id)
   const startBtn = el('button', tr('新建会话', 'Start session'))
   startBtn.onclick = () => send('start-session', { id: it.id })
   banner.append(openBtn, startBtn)
@@ -183,8 +185,12 @@ function renderTabs() {
     const label = tab.id === 'sprint' && state.sprint?.name ? state.sprint.name : tr(tab.cn, tab.en)
     btn.append(el('span', ICONS[tab.icon] || '•'), el('span', label), el('span', String(count), 'badge-count'))
     btn.onclick = () => {
-      activeTab = tab.id
+      if (tab.id !== activeTab) {
+        navigation.visit({ ...snapshot(), page: 'ones', activeTab: tab.id, subtype: '', query: '', scroll: 0 }, 'tab')
+        return
+      }
       subtype = ''
+      searching = false
       serverSearch = null
       $('#clear-search').hidden = true
       renderTabs()
@@ -211,11 +217,11 @@ function renderRow(item) {
   row.dataset.id = item.id
   row.tabIndex = 0
   row.setAttribute('role', 'button')
-  row.onclick = () => send('open-issue', { id: item.id })
+  row.onclick = () => navigation.openIssue(item.id)
   row.onkeydown = (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
-      send('open-issue', { id: item.id })
+      navigation.openIssue(item.id)
     }
   }
   const main = el('div', '', 'issue-main')
@@ -358,7 +364,7 @@ function renderList() {
   for (const one of filtered) box.append(renderRow(one))
   listEl.append(box)
 }
-function receive(event, value) {
+export function receive(event, value) {
   if (event === 'board') {
     state = value
     $('#native').disabled = false
@@ -387,13 +393,19 @@ function receive(event, value) {
     renderScopeButtons()
     renderTabs()
     renderList()
+    if (current.query) {
+      searching = true
+      send('server-search', { query: current.query, stage: scope })
+    } else $('#list').scrollTop = current.scroll || 0
     return
   }
   if (event === 'search-results') {
+    if (!searching || value.query !== $('#search').value.trim()) return
     searching = false
     serverSearch = value
     $('#clear-search').hidden = false
     renderList()
+    $('#list').scrollTop = current.scroll || 0
     return
   }
   if (event === 'notice') $('#notice').textContent = value?.text || ''
@@ -404,11 +416,33 @@ function receive(event, value) {
   }
 }
 
-function load(type, projectId) {
-  generation++
-  parts.clear()
-  state = null
+export function snapshot() {
+  if (!state) return current
+  return {
+    project: state.project?.id || '', activeTab, subtype, scope, mineOnly, sortBy,
+    search: $('#search').value, query: serverSearch?.query || '', scroll: $('#list').scrollTop,
+  }
+}
+
+export function load(entry, type) {
+  current = entry
+  activeTab = entry.activeTab || 'mine'
+  scope = entry.scope || 'open'
+  subtype = entry.subtype || ''
+  mineOnly = Boolean(entry.mineOnly)
+  sortBy = entry.sortBy || 'updated'
+  sortSelect.value = sortBy
+  $('#search').value = entry.search || ''
   serverSearch = null
+  searching = false
+  $('#clear-search').hidden = true
+  if (type === 'tab') {
+    renderTabs()
+    renderList()
+    $('#list').scrollTop = 0
+    return
+  }
+  state = null
   $('#tabs').replaceChildren()
   $('#list').replaceChildren()
   $('#main').hidden = true
@@ -420,21 +454,21 @@ function load(type, projectId) {
   $('#warnings').textContent = ''
   $('#error').textContent = ''
   $('#notice').textContent = tr('正在加载…', 'Loading…')
-  send(type, projectId ? { project: projectId } : {})
+  send(type, { project: entry.project })
 }
 
-$('#reload').onclick = () => load('load', $('#project').value)
+$('#reload').onclick = () => load(snapshot(), 'load')
 $('#native').onclick = () => send('open-native', state?.project?.id ? { project: state.project.id } : {})
 $('#web').onclick = () => send('open-web')
 $('#new-btn').onclick = () => state?.project?.id && send('open-new', { project: state.project.id })
 $('#project').onchange = (e) => {
   const id = e.target.value
   if (!id) return
-  subtype = ''
-  load('select-project', id)
+  navigation.visit({ ...snapshot(), page: 'ones', project: id, subtype: '', query: '', scroll: 0 }, 'select-project')
 }
 $('#search').oninput = () => {
-  if (serverSearch && !$('#search').value.trim()) {
+  searching = false
+  if (serverSearch && serverSearch.query !== $('#search').value.trim()) {
     serverSearch = null
     $('#clear-search').hidden = true
   }
@@ -443,12 +477,14 @@ $('#search').oninput = () => {
 $('#search').onkeydown = (e) => {
   if (e.key === 'Enter' && $('#search').value.trim()) {
     searching = true
+    current.scroll = 0
     $('#summary').textContent = tr('正在服务端搜索…', 'Searching ONES…')
     send('server-search', { query: $('#search').value.trim(), stage: scope })
   }
 }
 $('#clear-search').onclick = () => {
   $('#search').value = ''
+  searching = false
   serverSearch = null
   $('#clear-search').hidden = true
   renderList()
@@ -462,29 +498,14 @@ sortSelect.onchange = () => {
   renderList()
 }
 
-function theme({ mode }) {
-  document.documentElement.classList.toggle('dark', mode === 'dark')
+export function setLocale(locale) {
+  zh = locale === 'zh-CN'
+  applyLabels()
+  if (state?.configured) {
+    renderProjects()
+    renderBranch()
+    renderScopeButtons()
+    renderTabs()
+    renderList()
+  }
 }
-if (host) {
-  theme(host.theme)
-  host.onTheme(theme)
-  host.onLocale?.((loc) => {
-    zh = loc === 'zh-CN'
-    applyLabels()
-    if (state?.configured) {
-      renderProjects()
-      renderBranch()
-      renderScopeButtons()
-      renderTabs()
-      renderList()
-    }
-  })
-  host.onMessage((m) => {
-    if (m.generation !== generation) return
-    const text = (parts.get(m.event) || '') + m.part
-    if (!m.end) return parts.set(m.event, text)
-    parts.delete(m.event)
-    receive(m.event, JSON.parse(text))
-  })
-}
-load('load')

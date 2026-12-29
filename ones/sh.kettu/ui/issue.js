@@ -1,6 +1,5 @@
 'use strict'
-const host = typeof kettu === 'undefined' ? null : kettu
-let zh = !host || host.locale === 'zh-CN'
+let zh = true
 const tr = (cn, en) => (zh ? cn : en)
 const $ = (sel) => document.querySelector(sel)
 const el = (tag, text = '', cls = '') => {
@@ -10,21 +9,24 @@ const el = (tag, text = '', cls = '') => {
   return n
 }
 
-let generation = 0
-let parts = new Map()
+let navigation
+export function connect(controller) {
+  navigation = controller
+}
 let detail = null
 let activeSection = 'overview'
 let selectedAction = null
 let pendingPreview = null
-let busy = false
+export let busy = false
+let current
 
-const send = (type, args = {}) => host?.postMessage({ type, generation, ...args })
+const send = (type, args) => navigation.send(type, args)
 
 function applyLabels() {
   document.documentElement.lang = zh ? 'zh-CN' : 'en'
   $('#assign-btn').textContent = tr('指派给我', 'Assign to me')
-  $('#native').textContent = tr('原生详情', 'Native view')
-  $('#reload').title = tr('刷新', 'Refresh')
+  $('#issue-native').textContent = tr('原生详情', 'Native view')
+  $('#issue-reload').title = tr('刷新', 'Refresh')
   $('#desc-heading').textContent = tr('描述', 'Description')
   $('#approval-heading').textContent = tr('审批与状态流转', 'Approval & workflow')
   $('#sync-label').textContent = tr('同步发表为工作项评论（确保评论区留痕）', 'Also post as a work item comment')
@@ -213,7 +215,7 @@ function renderSidebar(d) {
   relCard.hidden = !hasRel
   if (rel.parent) {
     const btn = el('button', `${tr('父工作项', 'Parent')}: ${rel.parent.name}`, 'rel-item')
-    btn.onclick = () => send('open-issue', { id: rel.parent.id })
+    btn.onclick = () => navigation.openIssue(rel.parent.id)
     relList.append(btn)
   }
   if (rel.subIssueCount) {
@@ -221,7 +223,7 @@ function renderSidebar(d) {
   }
   for (const sub of rel.subIssues || []) {
     const btn = el('button', `${tr('子工作项', 'Sub')}: ${sub.name}`, 'rel-item')
-    btn.onclick = () => send('open-issue', { id: sub.id })
+    btn.onclick = () => navigation.openIssue(sub.id)
     relList.append(btn)
   }
   const attCard = $('#attach-card')
@@ -266,8 +268,8 @@ function renderApproval(d) {
           ? tr('请填写驳回/退回原因', 'Please enter rejection reason')
           : tr('可选：填写审批或流转意见', 'Optional: add an approval or transition comment')
       busy = true
-      $('#error').textContent = ''
-      $('#notice').textContent = ''
+      $('#issue-error').textContent = ''
+      $('#issue-notice').textContent = ''
       renderApproval(d)
       send('preview-transition', {
         transitionId: t.id,
@@ -352,13 +354,24 @@ function renderAll(d) {
   applyNarrowSection()
 }
 
-function receive(event, value) {
+export function receive(event, value) {
   if (event === 'detail') {
+    const opening = !detail
     busy = false
     selectedAction = null
     pendingPreview = null
-    $('#error').textContent = ''
+    $('#issue-error').textContent = ''
+    $('.detail-split').hidden = false
+    $('#narrow-nav').hidden = false
+    $('#issue-native').disabled = false
+    $('#issue-web').disabled = false
+    if (activeSection === 'approval' && !value.transitions?.length) activeSection = 'overview'
     renderAll(value)
+    if (opening) {
+      $('.detail-split').scrollTop = current.scroll || 0
+      $('.detail-main').scrollTop = current.mainScroll || 0
+      $('#side-col').scrollTop = current.sideScroll || 0
+    }
     return
   }
   if (event === 'comments') {
@@ -366,8 +379,8 @@ function receive(event, value) {
     $('#comment-submit').disabled = false
     $('#comment-input').value = ''
     $('#comment-count').textContent = '0 / 60000'
-    $('#error').textContent = ''
-    if (value?.notice) $('#notice').textContent = value.notice
+    $('#issue-error').textContent = ''
+    if (value?.notice) $('#issue-notice').textContent = value.notice
     if (detail) {
       detail.comments = value?.comments || []
       renderComments(detail.comments, detail.write)
@@ -399,8 +412,8 @@ function receive(event, value) {
     busy = false
     selectedAction = null
     pendingPreview = null
-    $('#error').textContent = ''
-    $('#notice').textContent = value?.notice || ''
+    $('#issue-error').textContent = ''
+    $('#issue-notice').textContent = value?.notice || ''
     $('#warning').textContent = value?.warning || ''
     $('#approval-comment').value = value?.commentDraft || ''
     if (value?.detail) renderAll(value.detail)
@@ -408,14 +421,15 @@ function receive(event, value) {
   }
   if (event === 'notice') {
     busy = false
-    $('#notice').textContent = value?.text || ''
+    $('#issue-notice').textContent = value?.text || ''
     return
   }
   if (event === 'error' || event === 'failure') {
     busy = false
+    if (!detail) $('#title').textContent = tr('工作项加载失败', 'Could not load work item')
     $('#comment-submit').disabled = false
     if (detail) renderApproval(detail)
-    $('#error').textContent = value?.message || String(value || '')
+    $('#issue-error').textContent = value?.message || String(value || '')
     if (value?.code === 'need_comment') {
       pendingPreview = null
       renderPreview()
@@ -423,16 +437,41 @@ function receive(event, value) {
     }
   }
 }
-function load() {
-  if (busy) return
-  generation++
-  parts = new Map()
+export function snapshot() {
+  if (!detail) return current
+  return {
+    id: detail.id, activeSection, comment: $('#comment-input').value,
+    approval: $('#approval-comment').value, sync: $('#sync-comment').checked,
+    scroll: $('.detail-split').scrollTop, mainScroll: $('.detail-main').scrollTop, sideScroll: $('#side-col').scrollTop,
+  }
+}
+
+export function load(entry) {
+  current = entry
+  detail = null
+  activeSection = entry.activeSection || 'overview'
+  selectedAction = null
   pendingPreview = null
-  $('#error').textContent = ''
+  $('#comment-input').value = entry.comment || ''
+  $('#comment-count').textContent = $('#comment-input').value.length + ' / 60000'
+  $('#comment-submit').disabled = false
+  $('#approval-comment').value = entry.approval || ''
+  $('#sync-comment').checked = entry.sync ?? true
+  applyLabels()
+  $('.detail-split').hidden = true
+  $('#narrow-nav').hidden = true
+  $('#issue-native').disabled = true
+  $('#issue-web').disabled = true
+  $('#status-pill').textContent = ''
+  $('#key-pill').hidden = true
+  $('#meta-pills').replaceChildren()
+  $('#assign-btn').hidden = true
+  $('#start-btn').hidden = true
+  $('#issue-error').textContent = ''
   $('#warning').textContent = ''
-  $('#notice').textContent = ''
-  $('#title').textContent = host?.params.id || tr('正在加载…', 'Loading…')
-  send('load')
+  $('#issue-notice').textContent = ''
+  $('#title').textContent = tr('正在加载…', 'Loading…')
+  send('load', { id: entry.id })
 }
 
 function submitComment() {
@@ -441,14 +480,16 @@ function submitComment() {
   if (!text) return input.focus()
   busy = true
   $('#comment-submit').disabled = true
-  $('#error').textContent = ''
-  $('#notice').textContent = ''
+  $('#issue-error').textContent = ''
+  $('#issue-notice').textContent = ''
   send('comment', { body: text })
 }
 
-$('#reload').onclick = load
-$('#native').onclick = () => send('open-native')
-$('#web').onclick = () => send('open-web')
+$('#issue-reload').onclick = () => {
+  if (!busy) load(snapshot())
+}
+$('#issue-native').onclick = () => send('open-native')
+$('#issue-web').onclick = () => send('open-web')
 $('#start-btn').onclick = () => send('start-session')
 $('#assign-btn').onclick = () => {
   busy = true
@@ -471,9 +512,6 @@ for (const btn of document.querySelectorAll('#narrow-nav button')) {
   }
 }
 
-function theme({ mode }) {
-  document.documentElement.classList.toggle('dark', mode === 'dark')
-}
 function invalidatePreview() {
   if (!pendingPreview) return
   const ticket = pendingPreview.ticket
@@ -483,20 +521,9 @@ function invalidatePreview() {
 }
 $('#approval-comment').oninput = invalidatePreview
 $('#sync-comment').onchange = invalidatePreview
-if (host) {
-  theme(host.theme)
-  host.onTheme(theme)
-  host.onLocale?.((loc) => {
-    zh = loc === 'zh-CN'
-    applyLabels()
-    if (detail) renderAll(detail)
-  })
-  host.onMessage((m) => {
-    if (m.generation !== generation) return
-    const text = (parts.get(m.event) || '') + m.part
-    if (!m.end) return parts.set(m.event, text)
-    parts.delete(m.event)
-    receive(m.event, JSON.parse(text))
-  })
+
+export function setLocale(locale) {
+  zh = locale === 'zh-CN'
+  applyLabels()
+  if (detail) renderAll(detail)
 }
-load()

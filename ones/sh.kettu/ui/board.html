@@ -7,35 +7,122 @@
     <title>ONES</title>
   </head>
   <body>
-    <header>
-      <div class="bar bar-wrap">
-        <b id="state" class="pill info">ONES</b>
-        <select id="project" class="grow" aria-label="Project"></select>
-        <button id="new-btn" class="primary" type="button" hidden></button>
-        <button id="reload" type="button" title="Refresh">↻</button>
-        <button id="native" type="button"></button>
-        <button id="web" type="button">ONES ↗</button>
+    <div class="history" role="group" id="history">
+      <button type="button" id="back" disabled aria-label="后退" title="后退">
+        <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10H4m6-6-6 6 6 6"/></svg>
+      </button>
+      <button type="button" id="forward" disabled aria-label="前进" title="前进">
+        <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12m-6-6 6 6-6 6"/></svg>
+      </button>
+    </div>
+    <div class="page" id="ones-page" hidden>
+      <header>
+        <div class="bar bar-wrap">
+          <b id="state" class="pill info">ONES</b>
+          <select id="project" class="grow" aria-label="Project"></select>
+          <button id="new-btn" class="primary" type="button" hidden></button>
+          <button id="reload" type="button" title="Refresh">↻</button>
+          <button id="native" type="button"></button>
+          <button id="web" type="button">ONES ↗</button>
+        </div>
+        <nav id="tabs" role="tablist"></nav>
+      </header>
+      <div id="notice" class="banner notice" role="status"></div>
+      <div id="error" class="banner error" role="alert"></div>
+      <div id="warnings" class="banner warn" role="status"></div>
+      <section id="branch-banner" class="branch-banner" aria-label="Branch work item" hidden></section>
+      <main id="main">
+        <div id="toolbar" class="bar bar-wrap tools">
+          <input id="search" type="search" />
+          <button id="clear-search" type="button" hidden></button>
+          <div id="scope" class="segmented" role="group"></div>
+          <button id="mine-only" class="toggle-pill" type="button" hidden></button>
+          <select id="sort" aria-label="Sort"></select>
+          <span id="summary" class="muted grow" style="text-align: right"></span>
+        </div>
+        <div id="subtypes" class="chips" hidden></div>
+        <div id="sprint-meta" class="sprint-meta" hidden></div>
+        <div id="list" class="list-pane"></div>
+      </main>
+      <section id="setup" class="empty-state" hidden></section>
+    </div>
+    <div class="page" id="issue-page" hidden>
+      <header>
+        <div class="bar">
+          <span id="status-pill" class="pill neutral"></span>
+          <span id="key-pill" class="key-pill" hidden></span>
+          <strong id="title" class="grow">ONES</strong>
+          <button id="start-btn" class="primary" hidden></button>
+        </div>
+        <div class="bar bar-wrap">
+          <div id="meta-pills" class="bar bar-wrap grow"></div>
+          <button id="assign-btn" type="button" hidden></button>
+          <button id="issue-reload" type="button" title="Refresh">↻</button>
+          <button id="issue-native" type="button"></button>
+          <button id="issue-web" type="button">ONES ↗</button>
+        </div>
+        <nav id="narrow-nav" class="narrow-nav" role="tablist">
+          <button id="tab-overview" class="active" data-section="overview"></button>
+          <button id="tab-approval" data-section="approval"></button>
+          <button id="tab-comments" data-section="comments"></button>
+        </nav>
+      </header>
+      <div id="issue-notice" class="banner notice" role="status"></div>
+      <div id="warning" class="banner warn" role="status"></div>
+      <div id="issue-error" class="banner error" role="alert"></div>
+      <div class="detail-split">
+        <div class="detail-main">
+          <section id="desc-card" class="card">
+            <div class="card-head"><span id="desc-heading"></span></div>
+            <div class="card-body">
+              <div id="description" class="prose"></div>
+              <div id="long-fields"></div>
+            </div>
+          </section>
+          <section id="approval-card" class="card" hidden>
+            <div class="card-head">
+              <span id="approval-heading"></span>
+              <span id="workflow-hint" class="muted"></span>
+            </div>
+            <div class="card-body">
+              <textarea id="approval-comment" rows="3" maxlength="60000"></textarea>
+              <div class="bar bar-wrap approval-bar">
+                <label class="check-row"><input id="sync-comment" type="checkbox" checked /><span id="sync-label"></span></label>
+              </div>
+              <div id="approval-actions" class="approval-actions"></div>
+              <div id="preview-box" class="preview-box" hidden></div>
+            </div>
+          </section>
+          <section id="comments-card" class="card">
+            <div class="card-head"><span id="comments-heading"></span></div>
+            <div class="card-body">
+              <div id="comments-list"></div>
+              <div id="composer" class="composer" hidden>
+                <textarea id="comment-input" rows="3" maxlength="60000"></textarea>
+                <div class="bar">
+                  <span id="comment-count" class="muted grow">0 / 60000</span>
+                  <button id="comment-submit" class="primary" type="button"></button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+        <aside id="side-col" class="detail-side">
+          <section id="props-card" class="card">
+            <div class="card-head"><span id="props-heading"></span></div>
+            <div class="card-body"><div id="props-table" class="kv-table"></div></div>
+          </section>
+          <section id="related-card" class="card" hidden>
+            <div class="card-head"><span id="related-heading"></span></div>
+            <div class="card-body"><div id="related-list"></div></div>
+          </section>
+          <section id="attach-card" class="card" hidden>
+            <div class="card-head"><span id="attach-heading"></span></div>
+            <div class="card-body"><div id="attach-list"></div></div>
+          </section>
+        </aside>
       </div>
-      <nav id="tabs" role="tablist"></nav>
-    </header>
-    <div id="notice" class="banner notice" role="status"></div>
-    <div id="error" class="banner error" role="alert"></div>
-    <div id="warnings" class="banner warn" role="status"></div>
-    <section id="branch-banner" class="branch-banner" aria-label="Branch work item" hidden></section>
-    <main id="main">
-      <div id="toolbar" class="bar bar-wrap tools">
-        <input id="search" type="search" />
-        <button id="clear-search" type="button" hidden></button>
-        <div id="scope" class="segmented" role="group"></div>
-        <button id="mine-only" class="toggle-pill" type="button" hidden></button>
-        <select id="sort" aria-label="Sort"></select>
-        <span id="summary" class="muted grow" style="text-align: right"></span>
-      </div>
-      <div id="subtypes" class="chips" hidden></div>
-      <div id="sprint-meta" class="sprint-meta" hidden></div>
-      <div id="list" class="list-pane"></div>
-    </main>
-    <section id="setup" class="empty-state" hidden></section>
-    <script src="./board.js"></script>
+    </div>
+    <script type="module" src="./navigation.js"></script>
   </body>
 </html>

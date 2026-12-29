@@ -2086,7 +2086,7 @@ async function boardPayload({ projectId, context, locale }) {
     home(),
   ])
   const meId = token ? await me().catch(() => null) : null
-  const chosenId = LONG_ID.test(projectId ?? '') ? /** @type {string} */ (projectId) : own?.id ?? picked.last ?? ''
+  const chosenId = projectId === '' || LONG_ID.test(projectId ?? '') ? /** @type {string} */ (projectId) : own?.id ?? picked.last ?? ''
   const skipped = () => Promise.resolve(null)
   const asked = await Promise.allSettled([
     named(),
@@ -2232,7 +2232,7 @@ async function detailPayload(id, context, locale) {
 
 /**
  * @typedef {{ ticket: string, transitionId: string, transitionName: string, fromStatusId: string, fromStatusName: string, toStatusName: string, intent: 'approve' | 'reject' | 'neutral', comment: string, alsoComment: boolean }} TransitionPreview
- * @typedef {{ generation: number, view: string, key: string, projectId?: string, issueId?: string, statusId?: string, url?: string, preview?: TransitionPreview }} UiFrameState
+ * @typedef {{ generation: number, page: 'ones' | 'issue', projectId?: string, issueId?: string, statusId?: string, url?: string, preview?: TransitionPreview }} UiFrameState
  */
 /** @type {Map<string, UiFrameState>} */
 const uiFrames = new Map()
@@ -2307,7 +2307,7 @@ async function handleBoardMessage({ frame, state, m, params, context, locale }) 
       if (!LONG_ID.test(project)) throw new Error(words(locale)('noProject'))
       await savePick(project, context)
     }
-    const reqProj = LONG_ID.test(project) ? project : params.project
+    const reqProj = m.project === '' || LONG_ID.test(project) ? project : params.project
     const data = await boardPayload({ projectId: reqProj, context, locale })
     state.projectId = data.configured ? data.project?.id : undefined
     state.url = data.configured ? data.webUrl : undefined
@@ -2334,7 +2334,7 @@ async function handleIssueMessage({ frame, state, m, params, context, locale }) 
     return
   }
   if (type === 'load') {
-    const { id } = await issueFrom(params.id)
+    const { id } = await issueFrom(typeof m.id === 'string' ? m.id : params.id)
     const data = await detailPayload(id, context, locale)
     state.issueId = data.id
     state.statusId = data.status.id
@@ -2343,7 +2343,8 @@ async function handleIssueMessage({ frame, state, m, params, context, locale }) 
     await send('detail', data)
     return
   }
-  const id = state.issueId || (await issueFrom(params.id)).id
+  const id = state.issueId
+  if (!id) return
   if (type === 'start-session') {
     await startSession(id, placeOf(context) ?? (await recentPlace()), locale)
     return
@@ -2455,17 +2456,19 @@ kettu.on('ui.message', async ({ view, params, frame, locale, context, message: r
   const m = /** @type {Record<string, any>} */ (raw)
   const { generation, type } = m
   if (!isPositiveInt(generation)) return
-  const key = view === 'issue' ? String(params.id ?? '') : 'board'
   const prev = uiFrames.get(frame)
-  const loading = type === 'load' || (view === 'ones' && type === 'select-project')
-  if (loading && (!prev || prev.view !== view || prev.key !== key || generation > prev.generation)) {
-    uiFrames.set(frame, { generation, view, key })
+  const loading = type === 'load' || type === 'select-project'
+  if (loading) {
+    if (prev && generation <= prev.generation) return
+    const page = type === 'select-project' ? 'ones' : m.page ?? view
+    if (page !== 'ones' && page !== 'issue') return
+    uiFrames.set(frame, { generation, page })
     if (uiFrames.size > 64) uiFrames.delete(uiFrames.keys().next().value ?? '')
   }
   const state = uiFrames.get(frame)
-  if (!state || state.generation !== generation || state.view !== view || state.key !== key) return
+  if (!state || state.generation !== generation) return
   try {
-    if (view === 'ones') await handleBoardMessage({ frame, state, m, params, context, locale })
+    if (state.page === 'ones') await handleBoardMessage({ frame, state, m, params, context, locale })
     else await handleIssueMessage({ frame, state, m, params, context, locale })
   } catch (error) {
     const code = String(/** @type {any} */ (error)?.code ?? '')

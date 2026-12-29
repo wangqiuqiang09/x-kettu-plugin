@@ -2,6 +2,32 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { projectBoard, shop, site } from '../test-support/project-board.mjs'
 
+test('同一窗口在列表、详情和父工作项间前进后退时忽略旧页面操作', async (t) => {
+  const { plugin, close } = await projectBoard()
+  t.after(close)
+  const send = async (message) => {
+    await plugin.emit('ui.message', { view: 'ones', frame: 'sidebar', params: {}, locale: 'zh-CN', message })
+    return plugin.posted.splice(0).map(({ message }) => JSON.parse(message.part))
+  }
+  const [board] = await send({ type: 'load', page: 'ones', generation: 1, project: shop.id })
+  const id = board.items[0].id
+  const [detail] = await send({ type: 'load', page: 'issue', generation: 2, id })
+  assert.equal(detail.key, 'SHOP-1')
+  const [parent] = await send({ type: 'load', page: 'issue', generation: 3, id: detail.related.parent.id })
+  assert.equal(parent.key, 'SHOP-2')
+  assert.deepEqual(await send({ type: 'load', page: 'ones', generation: 1 }), [])
+  const [child] = await send({ type: 'load', page: 'issue', generation: 4, id })
+  assert.equal(child.key, 'SHOP-1')
+  const [back] = await send({ type: 'load', page: 'ones', generation: 5, project: shop.id })
+  assert.equal(back.items[0].id, id)
+  await send({ type: 'open-native', generation: 4 })
+  assert.equal(plugin.opened.length, 0)
+  const [forward] = await send({ type: 'load', page: 'issue', generation: 6, id })
+  assert.equal(forward.id, id)
+  await send({ type: 'open-native', generation: 6 })
+  assert.equal(plugin.opened.at(-1).params.id, id)
+})
+
 test('项目筛选覆盖混合分页、编号索引、个人列表和切换后的搜索', async (t) => {
   const { plugin, close } = await projectBoard()
   t.after(close)

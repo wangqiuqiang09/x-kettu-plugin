@@ -11,8 +11,9 @@ const bug = (id, project, title) => ({
 const issues = [
   bug('9BUysSgAWenQfX01', site, '网站登录失败'),
   bug('9BUysSgAWenQfX02', undefined, '缺少项目信息'),
-  bug('9BUysSgAWenQfX03', shop, '商城下单失败'),
+  { ...bug('9BUysSgAWenQfX03', shop, '商城下单失败'), parent: { id: '9BUysSgAWenQfX04', name: '商城订单管理' } },
 ]
+const parent = { ...bug('9BUysSgAWenQfX04', shop, '商城订单管理'), number: 2, issueType: { name: '需求' } }
 
 export async function projectBoard() {
   const server = createServer((req, res) => {
@@ -24,7 +25,9 @@ export async function projectBoard() {
       const offset = Number(searchParams.get('cursor'))
       return send({ list: issues.slice(offset, offset + 2), pageInfo: { hasNextPage: offset + 2 < issues.length, endCursor: String(offset + 2) } })
     }
-    const issue = issues.find((item) => pathname === '/openapi/v2/project/issues/' + item.id)
+    if (pathname.endsWith('/comments')) return send({ list: [] })
+    if (searchParams.get('action') === 'executableWorkflow') return send([])
+    const issue = [...issues, parent].find((item) => pathname === '/openapi/v2/project/issues/' + item.id)
     if (issue) return send(issue)
     if (pathname.endsWith('/sprints')) return send({ list: [] })
     if (pathname.endsWith('/endpoints')) return send({})
