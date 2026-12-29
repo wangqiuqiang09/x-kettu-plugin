@@ -120,9 +120,9 @@ function renderProjects() {
     return
   }
   sel.hidden = false
-  if (!state.project) {
-    const pick = el('option', tr('选择项目…', 'Pick a project…'))
-    pick.value = ''
+  if (!state.projects.some((p) => p.id === state.project?.id)) {
+    const pick = el('option', state.project?.name || tr('选择项目…', 'Pick a project…'))
+    pick.value = state.project?.id || ''
     sel.append(pick)
   }
   for (const p of state.projects) {
@@ -361,6 +361,9 @@ function renderList() {
 function receive(event, value) {
   if (event === 'board') {
     state = value
+    $('#native').disabled = false
+    $('#web').disabled = false
+    $('#notice').textContent = ''
     searching = false
     serverSearch = null
     $('#clear-search').hidden = true
@@ -396,21 +399,31 @@ function receive(event, value) {
   if (event === 'notice') $('#notice').textContent = value?.text || ''
   if (event === 'error' || event === 'failure') {
     searching = false
+    $('#notice').textContent = ''
     $('#error').textContent = value?.message || String(value || '')
   }
 }
 
-function load(projectId) {
+function load(type, projectId) {
   generation++
-  parts = new Map()
+  parts.clear()
+  state = null
   serverSearch = null
+  $('#tabs').replaceChildren()
+  $('#list').replaceChildren()
+  $('#main').hidden = true
+  $('#branch-banner').hidden = true
+  $('#new-btn').hidden = true
+  $('#native').disabled = true
+  $('#web').disabled = true
+  $('#state').textContent = 'ONES'
+  $('#warnings').textContent = ''
   $('#error').textContent = ''
-  $('#notice').textContent = ''
-  $('#summary').textContent = tr('正在加载…', 'Loading…')
-  send('load', projectId ? { project: projectId } : {})
+  $('#notice').textContent = tr('正在加载…', 'Loading…')
+  send(type, projectId ? { project: projectId } : {})
 }
 
-$('#reload').onclick = () => load(state?.project?.id)
+$('#reload').onclick = () => load('load', $('#project').value)
 $('#native').onclick = () => send('open-native', state?.project?.id ? { project: state.project.id } : {})
 $('#web').onclick = () => send('open-web')
 $('#new-btn').onclick = () => state?.project?.id && send('open-new', { project: state.project.id })
@@ -418,9 +431,7 @@ $('#project').onchange = (e) => {
   const id = e.target.value
   if (!id) return
   subtype = ''
-  serverSearch = null
-  $('#summary').textContent = tr('正在切换项目…', 'Switching project…')
-  send('select-project', { project: id })
+  load('select-project', id)
 }
 $('#search').oninput = () => {
   if (serverSearch && !$('#search').value.trim()) {
@@ -433,7 +444,7 @@ $('#search').onkeydown = (e) => {
   if (e.key === 'Enter' && $('#search').value.trim()) {
     searching = true
     $('#summary').textContent = tr('正在服务端搜索…', 'Searching ONES…')
-    send('server-search', { query: $('#search').value.trim(), project: state?.project?.id || '', stage: scope })
+    send('server-search', { query: $('#search').value.trim(), stage: scope })
   }
 }
 $('#clear-search').onclick = () => {
@@ -476,4 +487,4 @@ if (host) {
     receive(m.event, JSON.parse(text))
   })
 }
-load()
+load('load')

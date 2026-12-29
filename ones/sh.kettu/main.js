@@ -893,7 +893,6 @@ async function page({ project = null, cursor = '', timeoutMs } = {}) {
   const found = await ones(`/project/issues${ask({ limit: 100, cursor, projectID: project ?? undefined })}`, { timeoutMs })
   /** @type {Issue[]} */
   const list = Array.isArray(found?.list) ? found.list : []
-  await remember(project ?? undefined, list)
   return {
     list,
     more: found?.pageInfo?.hasNextPage === true,
@@ -953,7 +952,10 @@ async function listed({ project = null, max = 3 } = {}) {
     more = found.more
     first.end = found.end
   }
-  const value = { list: all, more, max }
+  // Pagination offsets refer to the full response, even when ONES ignores projectID.
+  const list = project ? all.filter((one) => one.project?.id === project) : all
+  if (project) await remember(project, list)
+  const value = { list, more, max }
   cache.set(key, { at: Date.now(), value })
   return value
 }
@@ -1069,7 +1071,8 @@ async function searchIssues({
     if (answered) {
       // A row of the query has no number: the first are read whole for their ID.
       const [whole] = await Promise.all([Promise.all(found.slice(0, deepen).map((one) => read(one.id, timeoutMs).catch(() => null))), named()])
-      return { list: whole.map((one, index) => one ?? found[index]), more: found.length > limit }
+      const list = whole.map((one, index) => one ?? found[index])
+      return { list: project ? list.filter((one) => one.project?.id === project) : list, more: found.length > limit }
     }
   }
   const found = await listed({ project, max: project ? 3 : 5 })
@@ -1660,6 +1663,7 @@ const searchForm = (say, value) => ({ type: 'form', id: 'search', fields: [{ key
 /** What was searched for, as a view is told it in parts of 200 characters. @param {Record<string, string>} params */
 const searched = (params) =>
   Object.keys(params)
+    .filter((key) => /^q\d+$/.test(key))
     .sort()
     .map((part) => params[part])
     .join('')
@@ -1675,10 +1679,10 @@ async function board({ params, context, locale }) {
   const skipped = () => Promise.resolve(null)
   const asked = await Promise.allSettled([
     projects(),
-    token ? searchIssues({ assignee: 'me', stage: 'open', limit: 50, route: 'list', timeoutMs: 20_000 }) : skipped(),
+    token ? searchIssues({ project: pickedId, assignee: 'me', stage: 'open', limit: 50, route: 'list', timeoutMs: 20_000 }) : skipped(),
     pickedId ? sprintsOf(pickedId).then(current).catch(() => null) : skipped(),
     pickedId ? searchIssues({ project: pickedId, stage: 'open', limit: 50, route: 'list', timeoutMs: 20_000 }) : skipped(),
-    hit ? byNumber(hit.project.id, hit.number).catch(() => null) : skipped(),
+    hit && (!pickedId || hit.project.id === pickedId) ? byNumber(hit.project.id, hit.number).catch(() => null) : skipped(),
   ])
   const failed = asked.filter((one) => one.status === 'rejected')
   // One part that cannot be read does not take the others along, but a wrong key is said once.
@@ -1857,7 +1861,8 @@ async function searchPage({ params, locale, context }) {
   const say = words(locale)
   const text = searched(params)
   const { project: own } = await here(placeOf(context) ?? (await recentPlace())).catch(() => ({ project: null }))
-  const { list, more } = text ? await searchIssues({ project: own?.id ?? null, words: text, stage: 'all', limit: 50 }) : { list: /** @type {Issue[]} */ ([]), more: false }
+  const project = LONG_ID.test(params.project ?? '') ? params.project : own?.id ?? (await picks()).last
+  const { list, more } = text ? await searchIssues({ project, words: text, stage: 'all', limit: 50 }) : { list: /** @type {Issue[]} */ ([]), more: false }
   return { blocks: [searchForm(say, text), { type: 'list', id: 'found', rows: rows(list, locale), empty: { title: say('noFound') } }, ...cut(more, list.length, say)] }
 }
 
@@ -1970,7 +1975,9 @@ async function act({ view, action, row = '', params, values = {}, context, local
   if (action === 'search') {
     const text = String(values.find ?? '').trim()
     if (text.length > 1_000) return { error: say('tooLong') }
-    return { open: { view: 'found', params: Object.fromEntries((text.match(/[^]{1,200}/g) ?? []).map((part, index) => [`q${index}`, part])) } }
+    const query = Object.fromEntries((text.match(/[^]{1,200}/g) ?? []).map((part, index) => [`q${index}`, part]))
+    if (LONG_ID.test(params.project ?? '')) query.project = params.project
+    return { open: { view: 'found', params: query } }
   }
   if (action === 'use') {
     if (!LONG_ID.test(row)) return { error: say('noProject') }
@@ -2083,10 +2090,10 @@ async function boardPayload({ projectId, context, locale }) {
   const skipped = () => Promise.resolve(null)
   const asked = await Promise.allSettled([
     named(),
-    token ? searchIssues({ assignee: 'me', stage: 'open', limit: 200, route: 'list', timeoutMs: 20_000 }) : skipped(),
+    token && !chosenId ? searchIssues({ assignee: 'me', stage: 'open', limit: 200, route: 'list', timeoutMs: 20_000 }) : skipped(),
     chosenId ? sprintsOf(chosenId).then(current).catch(() => null) : skipped(),
     chosenId ? listed({ project: chosenId, max: 5 }) : skipped(),
-    hit ? byNumber(hit.project.id, hit.number).catch(() => null) : skipped(),
+    hit && (!chosenId || hit.project.id === chosenId) ? byNumber(hit.project.id, hit.number).catch(() => null) : skipped(),
   ])
   const failed = asked.filter((one) => one.status === 'rejected')
   if (failed.length && asked.every((one) => one.status === 'rejected' || one.value === null)) throw /** @type {PromiseRejectedResult} */ (failed[0]).reason
@@ -2096,9 +2103,14 @@ async function boardPayload({ projectId, context, locale }) {
   /** @type {string[]} */
   const warnings = []
   for (const res of [listRes, mineRes, itemsRes]) if (res.status === 'rejected') warnings.push(said(res.reason, locale))
-  const mineList = mineRes.status === 'fulfilled' && mineRes.value ? mineRes.value.list : []
+  if (chosenId && token && !meId) warnings.push(said(new Error(NEEDS_ME), locale))
   const rawItems = itemsRes.status === 'fulfilled' && itemsRes.value ? itemsRes.value.list : []
   const sortUpdated = (/** @type {Issue} */ a, /** @type {Issue} */ b) => (at(b.serverUpdateStamp ?? b.createTime) || 0) - (at(a.serverUpdateStamp ?? a.createTime) || 0)
+  const toItem = (/** @type {Issue} */ one) => boardItemOf(one, spot, meId, locale)
+  const items = rawItems.slice().sort(sortUpdated).map(toItem)
+  const mine = chosenId
+    ? items.filter((one) => one.isMine && one.stage !== 'done')
+    : mineRes.status === 'fulfilled' && mineRes.value ? mineRes.value.list.map(toItem) : []
   const sprint = sprintRes.status === 'fulfilled' ? sprintRes.value : null
   const webBase = spot.web || spot.server
   return {
@@ -2114,8 +2126,8 @@ async function boardPayload({ projectId, context, locale }) {
       .sort((a, b) => Number(Boolean(a.isArchive)) - Number(Boolean(b.isArchive)))
       .map((one) => ({ id: one.id, name: clip(one.name, 80), identifier: one.identifier ?? '', archived: Boolean(one.isArchive) })),
     sprint: sprint ? { id: sprint.id, name: clip(sprint.name, 60), startDate: dayOf(sprint.startDate), endDate: dayOf(sprint.endDate) } : null,
-    mine: mineList.slice().sort(sortUpdated).map((one) => boardItemOf(one, spot, meId, locale)),
-    items: rawItems.slice().sort(sortUpdated).map((one) => boardItemOf(one, spot, meId, locale)),
+    mine,
+    items,
     more: Boolean((itemsRes.status === 'fulfilled' && itemsRes.value?.more) || (mineRes.status === 'fulfilled' && mineRes.value?.more)),
     warnings,
   }
@@ -2271,22 +2283,16 @@ async function handleBoardMessage({ frame, state, m, params, context, locale }) 
     await startSession(m.id.trim(), place, locale)
     return
   }
-  if (type === 'select-project') {
-    const row = String(m.project ?? '')
-    if (!LONG_ID.test(row)) throw new Error(words(locale)('noProject'))
-    await savePick(row, context)
-    const data = await boardPayload({ projectId: row, context, locale })
-    state.projectId = data.configured ? data.project?.id : undefined
-    state.url = data.configured ? data.webUrl : undefined
-    await send('board', data)
-    return
-  }
   if (type === 'server-search') {
     const text = String(m.query ?? '').trim()
     const stage = m.stage === 'done' || m.stage === 'all' ? m.stage : 'open'
-    const proj = LONG_ID.test(String(m.project ?? '')) ? String(m.project) : state.projectId ?? null
+    const proj = state.projectId
     const [, name, digits] = KEY.exec(text) ?? []
     const own = name ? await projectOf(name).catch(() => null) : null
+    if (proj && own && own.id !== proj) {
+      await send('search-results', { query: text, more: false, items: [] })
+      return
+    }
     const [found, spot, meId] = await Promise.all([
       searchIssues({ project: own?.id ?? proj, words: own ? '' : text, number: own ? Number(digits) : 0, stage, limit: 100 }),
       home(),
@@ -2295,8 +2301,13 @@ async function handleBoardMessage({ frame, state, m, params, context, locale }) 
     await send('search-results', { query: text, more: found.more, items: found.list.map((one) => boardItemOf(one, spot, meId, locale)) })
     return
   }
-  if (type === 'load') {
-    const reqProj = LONG_ID.test(String(m.project ?? '')) ? String(m.project) : params.project
+  if (type === 'load' || type === 'select-project') {
+    const project = String(m.project ?? '')
+    if (type === 'select-project') {
+      if (!LONG_ID.test(project)) throw new Error(words(locale)('noProject'))
+      await savePick(project, context)
+    }
+    const reqProj = LONG_ID.test(project) ? project : params.project
     const data = await boardPayload({ projectId: reqProj, context, locale })
     state.projectId = data.configured ? data.project?.id : undefined
     state.url = data.configured ? data.webUrl : undefined
@@ -2446,7 +2457,8 @@ kettu.on('ui.message', async ({ view, params, frame, locale, context, message: r
   if (!isPositiveInt(generation)) return
   const key = view === 'issue' ? String(params.id ?? '') : 'board'
   const prev = uiFrames.get(frame)
-  if (type === 'load' && (!prev || prev.view !== view || prev.key !== key || generation > prev.generation)) {
+  const loading = type === 'load' || (view === 'ones' && type === 'select-project')
+  if (loading && (!prev || prev.view !== view || prev.key !== key || generation > prev.generation)) {
     uiFrames.set(frame, { generation, view, key })
     if (uiFrames.size > 64) uiFrames.delete(uiFrames.keys().next().value ?? '')
   }
@@ -2457,6 +2469,6 @@ kettu.on('ui.message', async ({ view, params, frame, locale, context, message: r
     else await handleIssueMessage({ frame, state, m, params, context, locale })
   } catch (error) {
     const code = String(/** @type {any} */ (error)?.code ?? '')
-    await postChunked(frame, state, type === 'load' ? 'error' : 'failure', { message: said(error, locale), code })
+    await postChunked(frame, state, loading ? 'error' : 'failure', { message: said(error, locale), code })
   }
 })
