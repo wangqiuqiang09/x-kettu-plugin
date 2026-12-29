@@ -39,6 +39,7 @@ let state: Row = {
   progress: "需求整理\t进行中\t60%\n数据校验\t待处理\t0%",
   scroll: {},
   auto: true,
+  onlineQuotes: false,
 };
 let cache: Row = {},
   incoming: Row = {},
@@ -253,6 +254,7 @@ async function refresh(k: string, force: boolean) {
 }
 function tick(force: boolean) {
   if (hidden || document.hidden) return;
+  if (watch()) void refreshQuotes(force);
   for (const k of Object.keys(cache))
     if (Date.now() - cache[k].time >= 86400000) {
       delete cache[k];
@@ -317,6 +319,7 @@ function openLink(url: string) {
   if (clean(url)) call("open", clean(url)).catch(fail);
 }
 function jump(tab: number) {
+  stopQuotes();
   state.tab = tab;
   detail = false;
   stockEditing = false;
@@ -460,9 +463,14 @@ function render() {
       : k === "published_at" && term
         ? r.published_at || r.message_at
         : r[k];
+  function fieldText(r: Row, k: string) {
+    const v = value(r, k);
+    if (k === "volume" && v != null && r.quote_source === "腾讯行情")
+      return v + (r.market === "A" ? " 手" : " 股");
+    return String(v ?? "—");
+  }
   function cell(r: Row, k: string) {
-    const v = value(r, k),
-      s = String(v ?? "—"),
+    const s = fieldText(r, k),
       i = s.toLowerCase().indexOf(search);
     return term && search && i >= 0
       ? esc(s.slice(0, i)) +
@@ -499,7 +507,15 @@ function render() {
     ) +
     "</select>" +
     btn("reset", stocks ? "手动顺序" : "默认排序") +
-    (stocks ? "" : btn("refresh", "刷新")) +
+    (stocks
+      ? '<label title="开启后将自选股的市场和代码发给腾讯行情"><input id="onlineQuotes" type="checkbox" ' +
+        (state.onlineQuotes ? "checked" : "") +
+        '>腾讯行情</label><button id="quoteRefresh" ' +
+        (state.onlineQuotes && state.stocks.length && !quoteBusy
+          ? ""
+          : "disabled") +
+        ">刷新行情</button>"
+      : btn("refresh", "刷新")) +
     (term
       ? btn("auto", state.auto ? "自动滚动 ✓" : "自动滚动") +
         btn("latest", paused ? "已暂停 · 回到最新" : "回到最新")
@@ -631,7 +647,7 @@ function render() {
         (status.some((k) => loading.has(k))
           ? "正在读取…"
           : stocks
-            ? "输入名称或代码，按回车添加或选择候选股票。CSV 表头示例　市场,代码,名称,币种,价格,前收,报价时间,成交额,成交量"
+            ? "输入名称或代码，按回车添加或选择候选股票。勾选「腾讯行情」获取报价，也可导入 CSV。表头示例　市场,代码,名称,币种,价格,前收,报价时间,成交额,成交量"
             : "暂无匹配记录") +
         "</p>"
       : "") +
@@ -643,7 +659,14 @@ function render() {
         (stocks
           ? btn("close", "收起 ×") +
             fields
-              .map((k) => "<p>" + labels[k] + "　" + esc(selected[k]) + "</p>")
+              .map(
+                (k) =>
+                  "<p>" +
+                  labels[k] +
+                  "　" +
+                  esc(fieldText(selected, k)) +
+                  "</p>",
+              )
               .join("")
           : '<div class="reading-tools">' +
             btn("close", "收起 ×") +
@@ -680,8 +703,7 @@ function render() {
     rows.length +
     " 行　" +
     (stocks
-      ? "手动重新导入 CSV · 在线行情关闭 · 最近导入 " +
-        esc(state.imported || "—")
+      ? '<span id="quoteStatus" role="status">' + esc(quoteStatus()) + "</span>"
       : "最近成功 " +
         (times.length ? stamp(Math.max(...times)) : "—") +
         " " +
@@ -897,6 +919,16 @@ function render() {
   click("discuss", () => openLink(selected.discussion));
   if (stocks) {
     loadDirectories();
+    change("onlineQuotes", () => {
+      state.onlineQuotes = $("onlineQuotes").checked;
+      updateWatchlist();
+    });
+    click("quoteRefresh", () => void refreshQuotes(true));
+    function updateWatchlist() {
+      stopQuotes();
+      update();
+      void refreshQuotes(true);
+    }
     root.querySelector("form")!.onsubmit = (e) => e.preventDefault();
     for (const k of ["market", "code", "name", "group"])
       $(k).oninput = (e) => {
@@ -932,7 +964,7 @@ function render() {
           q.code +
           " " +
           (existing?.name || q.name);
-        update();
+        updateWatchlist();
         $("grid").scrollLeft = 0;
         document
           .querySelector("tr.selected")
@@ -990,7 +1022,7 @@ function render() {
         removed = { i, row: state.stocks.splice(i, 1)[0] };
         delete f.uid;
         notice = "已移除 · " + selected.code;
-        update();
+        updateWatchlist();
       }
     });
     click("undo", () => {
@@ -999,7 +1031,7 @@ function render() {
         f.uid = removed.row.id;
         notice = "已恢复 · " + removed.row.code;
         removed = undefined;
-        update();
+        updateWatchlist();
       }
     });
     click("grouping", () => {
@@ -1019,7 +1051,7 @@ function render() {
         state.stocks = next;
         state.imported = stamp(Date.now());
         notice = "已导入，保留较新报价";
-        update();
+        updateWatchlist();
       } catch (e) {
         fail(e);
       }
@@ -1063,7 +1095,9 @@ function render() {
 }
 function toggle() {
   hidden = !hidden;
+  stopQuotes();
   render();
+  if (!hidden) void refreshQuotes(true);
 }
 window.addEventListener("blur", () => {
   if (state.blur && detail) {
@@ -1072,8 +1106,10 @@ window.addEventListener("blur", () => {
   }
 });
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) save();
-  else tick(false);
+  if (document.hidden) {
+    stopQuotes();
+    save();
+  } else tick(false);
 });
 async function init() {
   Object.assign(state, await call("load", "state"));

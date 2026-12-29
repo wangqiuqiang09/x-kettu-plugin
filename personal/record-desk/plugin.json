@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "record-desk",
   "displayName": "Work",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Read public feeds and articles on demand and manage a local watchlist.",
   "extensions": {
     "sh.kettu": {
@@ -10,8 +10,8 @@
       "api": 1,
       "title": "Work",
       "description": {
-        "en": "Read public news and download stock directories. Stock searches and watchlists stay local.",
-        "zh-CN": "按需读取公开原文，下载股票名录。股票搜索和自选股数据仅保存在本机。"
+        "en": "Read public news, search stock directories locally and import CSV quotes. Optional online quotes send market symbols to Tencent.",
+        "zh-CN": "按需读取公开原文，本地搜索股票，支持导入 CSV。开启在线行情后向腾讯行情发送自选股市场和代码。"
       },
       "script": "./sh.kettu/main.js",
       "permissions": [

@@ -259,8 +259,10 @@ const stocksFields = {
     price: "最新价",
     percent: "涨跌幅 %",
     quoted_at: "报价时间",
+    quote_source: "行情来源",
     currency: "币种",
     change: "涨跌额",
+    prev: "前收",
     amount: "成交额",
     high: "最高价",
     low: "最低价",
@@ -358,6 +360,7 @@ function importCSV(text, stocks) {
             group: r.group || old?.group || q.group,
             ...values,
             quoted_at: t,
+            quote_source: "CSV",
             imported_at: stamp(Date.now()),
         };
     }
@@ -765,6 +768,226 @@ function resolveStock(choice) {
         ? "正在读取股票名录，请稍后再试"
         : "未找到匹配的股票，请检查名称或填写代码");
 }
+const quoteEndpoint = "https://qt.gtimg.cn/q=";
+const USclock = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "America/New_York",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+});
+function exchangeTime(market, now) {
+    return market === "US" ? USclock.format(now) : stamp(now);
+}
+function tradingHours(market, now) {
+    const local = exchangeTime(market, now);
+    const weekday = new Date(local.slice(0, 10)).getUTCDay();
+    if (!weekday || weekday === 6)
+        return false;
+    const minutes = Number(local.slice(11, 13)) * 60 + Number(local.slice(14, 16));
+    if (market === "US")
+        return minutes >= 570 && minutes <= 965;
+    const hk = market === "HK";
+    return ((minutes >= 555 && minutes <= (hk ? 720 : 690)) ||
+        (minutes >= 780 && minutes <= (hk ? 975 : 930)));
+}
+function quoteSymbol(row) {
+    const code = row.code;
+    if (row.market === "HK" && /^\d{5}$/.test(code))
+        return "hk" + code;
+    if (row.market === "US" && /^[A-Z][A-Z.-]{0,11}$/.test(code))
+        return "us" + code;
+    if (row.market !== "A" || !/^\d{6}$/.test(code))
+        return "";
+    if (/^(4|8|92)/.test(code))
+        return "bj" + code;
+    if (/^[56]/.test(code))
+        return "sh" + code;
+    return /^[0123]/.test(code) ? "sz" + code : "";
+}
+function quoteTime(raw) {
+    const parts = /^(\d{4})[-/]?(\d\d)[-/]?(\d\d) ?(\d\d):?(\d\d):?(\d\d)$/.exec(raw);
+    if (!parts)
+        return "";
+    const [, y, m, d, h, i, s] = parts;
+    const time = y + "-" + m + "-" + d + "T" + h + ":" + i + ":" + s;
+    const stampValue = Date.parse(time + "Z");
+    return Number.isFinite(stampValue) &&
+        new Date(stampValue).toISOString().startsWith(time)
+        ? time.replace("T", " ")
+        : "";
+}
+function quoteNumber(input) {
+    if (!input || !/^-?\d+(\.\d+)?$/.test(input))
+        return undefined;
+    const value = Number(input);
+    return Number.isFinite(value) ? value : undefined;
+}
+function parseQuote(row, fields) {
+    const us = row.market === "US", mainland = row.market === "A";
+    if (fields.length < 38 || fields[40] === "D" || fields[40] === "S")
+        return;
+    const code = fields[2];
+    if (code !== row.code &&
+        !(us &&
+            code.startsWith(row.code + ".") &&
+            /^[A-Z]{1,3}$/.test(code.slice(row.code.length + 1))))
+        return;
+    const currency = fields[us ? 35 : mainland ? 82 : 75];
+    if (currency && currency !== row.currency)
+        return;
+    const quoted_at = quoteTime(fields[30]), price = quoteNumber(fields[3]), prev = quoteNumber(fields[4]);
+    if (!quoted_at ||
+        quoted_at.slice(0, 10) >
+            exchangeTime(row.market, Date.now()).slice(0, 10) ||
+        !price ||
+        price < 0 ||
+        !prev ||
+        prev < 0)
+        return;
+    const change = +(price - prev).toFixed(6);
+    return {
+        price,
+        prev,
+        change,
+        percent: +((change * 100) / prev).toFixed(2),
+        high: quoteNumber(fields[33]),
+        low: quoteNumber(fields[34]),
+        volume: quoteNumber(fields[36]),
+        amount: quoteNumber(mainland ? fields[35].split("/")[2] : fields[37]),
+        quoted_at,
+        quote_source: "腾讯行情",
+        imported_at: undefined,
+    };
+}
+let quoteEpoch = 0, quoteBusy = false, lastAttempt = 0;
+let quoteMessage = "";
+function stopQuotes() {
+    ++quoteEpoch;
+    quoteBusy = false;
+    lastAttempt = 0;
+    quoteMessage = "";
+}
+function canFetchQuotes() {
+    return state.onlineQuotes && watch() && !hidden && !document.hidden;
+}
+function quoteStatus() {
+    const csv = "CSV 导入 " + (state.imported || "—");
+    if (!state.onlineQuotes)
+        return "在线行情关闭 · " + csv;
+    const now = Date.now();
+    const markets = new Set(state.stocks.map((r) => r.market));
+    const old = state.stocks.filter((r) => r.quoted_at &&
+        r.quoted_at.slice(0, 10) < exchangeTime(r.market, now).slice(0, 10)).length;
+    const interval = [...markets].some((m) => tradingHours(m, now))
+        ? "交易时段每 30 秒"
+        : "非交易时段每 10 分钟";
+    const message = quoteBusy ? "获取中…" : quoteMessage;
+    return [
+        "腾讯行情",
+        message,
+        state.lastQuoteAt ? "上次获取 " + stamp(state.lastQuoteAt) : "",
+        old ? old + " 条非今日报价" : "",
+        interval,
+        "报价按市场当地时间，可能延迟",
+        csv,
+    ]
+        .filter(Boolean)
+        .join(" · ");
+}
+async function refreshQuotes(force) {
+    if (!canFetchQuotes() || !state.stocks.length || quoteBusy)
+        return;
+    const now = Date.now();
+    if (!force &&
+        lastAttempt &&
+        now - lastAttempt < 600000 &&
+        !state.stocks.some((r) => tradingHours(r.market, now)))
+        return;
+    lastAttempt = now;
+    const epoch = ++quoteEpoch;
+    quoteBusy = true;
+    if ($("quoteRefresh"))
+        $("quoteRefresh").disabled = true;
+    if ($("quoteStatus"))
+        $("quoteStatus").textContent = quoteStatus();
+    const stocks = state.stocks.slice();
+    const results = new Map();
+    const errors = [];
+    const expected = new Map(stocks.map((r) => [quoteSymbol(r), r]));
+    const symbols = [...expected.keys()].filter(Boolean);
+    try {
+        for (let offset = 0; offset < symbols.length; offset += 30) {
+            if (epoch !== quoteEpoch || !canFetchQuotes())
+                return;
+            const batch = symbols.slice(offset, offset + 30);
+            try {
+                const body = await fetchText(quoteEndpoint + batch.join(","), false);
+                for (const [, symbol, data] of body.matchAll(/v_([a-zA-Z0-9.-]+)="([^"]*)"/g)) {
+                    const row = expected.get(symbol);
+                    if (!row || !batch.includes(symbol))
+                        continue;
+                    const quote = parseQuote(row, data.split("~"));
+                    if (quote)
+                        results.set(row.id, quote);
+                }
+            }
+            catch (e) {
+                errors.push(e instanceof Error ? e.message : String(e));
+                if (pause["qt.gtimg.cn"] > Date.now())
+                    break;
+            }
+        }
+        if (epoch !== quoteEpoch || !canFetchQuotes())
+            return;
+        const missing = [];
+        let older = 0;
+        const next = state.stocks.map((row) => {
+            const quote = results.get(row.id);
+            if (!quote) {
+                missing.push(row.code);
+                return row;
+            }
+            if (row.quoted_at && row.quoted_at > quote.quoted_at) {
+                older++;
+                return row;
+            }
+            if (row.quoted_at === quote.quoted_at && row.quote_source === "CSV")
+                return row;
+            return { ...row, ...quote };
+        });
+        if (new Blob([JSON.stringify(next)]).size > 700000) {
+            quoteMessage = "报价超出本地容量，保留原数据";
+            return;
+        }
+        state.stocks = next;
+        if (results.size)
+            state.lastQuoteAt = Date.now();
+        quoteMessage = [
+            missing.length
+                ? missing.length +
+                    " 条未更新（" +
+                    missing.slice(0, 4).join("、") +
+                    "），保留原数据"
+                : "",
+            older ? "保留 " + older + " 条较新报价" : "",
+            errors[0]?.slice(0, 100),
+        ]
+            .filter(Boolean)
+            .join(" · ");
+        if (results.size)
+            save();
+    }
+    finally {
+        if (epoch === quoteEpoch) {
+            quoteBusy = false;
+            if (canFetchQuotes())
+                render();
+        }
+    }
+}
 const pending = new Map();
 let seq = 0;
 kettu.onMessage((m) => {
@@ -820,6 +1043,7 @@ let state = {
     progress: "需求整理\t进行中\t60%\n数据校验\t待处理\t0%",
     scroll: {},
     auto: true,
+    onlineQuotes: false,
 };
 let cache = {}, incoming = {}, errors = {}, due = {}, pause = {};
 let detail = false, hidden = false, notice = "", historyDay = "", paused = false, removed;
@@ -1005,6 +1229,8 @@ async function refresh(k, force) {
 function tick(force) {
     if (hidden || document.hidden)
         return;
+    if (watch())
+        void refreshQuotes(force);
     for (const k of Object.keys(cache))
         if (Date.now() - cache[k].time >= 86400000) {
             delete cache[k];
@@ -1070,6 +1296,7 @@ function openLink(url) {
         call("open", clean(url)).catch(fail);
 }
 function jump(tab) {
+    stopQuotes();
     state.tab = tab;
     detail = false;
     stockEditing = false;
@@ -1197,8 +1424,14 @@ function render() {
         : k === "published_at" && term
             ? r.published_at || r.message_at
             : r[k];
+    function fieldText(r, k) {
+        const v = value(r, k);
+        if (k === "volume" && v != null && r.quote_source === "腾讯行情")
+            return v + (r.market === "A" ? " 手" : " 股");
+        return String(v ?? "—");
+    }
     function cell(r, k) {
-        const v = value(r, k), s = String(v ?? "—"), i = s.toLowerCase().indexOf(search);
+        const s = fieldText(r, k), i = s.toLowerCase().indexOf(search);
         return term && search && i >= 0
             ? esc(s.slice(0, i)) +
                 "<mark>" +
@@ -1228,7 +1461,15 @@ function render() {
                 : ["全部状态", "未读", "已读", "收藏"], f.status) +
             "</select>" +
             btn("reset", stocks ? "手动顺序" : "默认排序") +
-            (stocks ? "" : btn("refresh", "刷新")) +
+            (stocks
+                ? '<label title="开启后将自选股的市场和代码发给腾讯行情"><input id="onlineQuotes" type="checkbox" ' +
+                    (state.onlineQuotes ? "checked" : "") +
+                    '>腾讯行情</label><button id="quoteRefresh" ' +
+                    (state.onlineQuotes && state.stocks.length && !quoteBusy
+                        ? ""
+                        : "disabled") +
+                    ">刷新行情</button>"
+                : btn("refresh", "刷新")) +
             (term
                 ? btn("auto", state.auto ? "自动滚动 ✓" : "自动滚动") +
                     btn("latest", paused ? "已暂停 · 回到最新" : "回到最新")
@@ -1348,7 +1589,7 @@ function render() {
                     (status.some((k) => loading.has(k))
                         ? "正在读取…"
                         : stocks
-                            ? "输入名称或代码，按回车添加或选择候选股票。CSV 表头示例　市场,代码,名称,币种,价格,前收,报价时间,成交额,成交量"
+                            ? "输入名称或代码，按回车添加或选择候选股票。勾选「腾讯行情」获取报价，也可导入 CSV。表头示例　市场,代码,名称,币种,价格,前收,报价时间,成交额,成交量"
                             : "暂无匹配记录") +
                     "</p>"
                 : "") +
@@ -1360,7 +1601,11 @@ function render() {
                     (stocks
                         ? btn("close", "收起 ×") +
                             fields
-                                .map((k) => "<p>" + labels[k] + "　" + esc(selected[k]) + "</p>")
+                                .map((k) => "<p>" +
+                                labels[k] +
+                                "　" +
+                                esc(fieldText(selected, k)) +
+                                "</p>")
                                 .join("")
                         : '<div class="reading-tools">' +
                             btn("close", "收起 ×") +
@@ -1394,8 +1639,7 @@ function render() {
             rows.length +
             " 行　" +
             (stocks
-                ? "手动重新导入 CSV · 在线行情关闭 · 最近导入 " +
-                    esc(state.imported || "—")
+                ? '<span id="quoteStatus" role="status">' + esc(quoteStatus()) + "</span>"
                 : "最近成功 " +
                     (times.length ? stamp(Math.max(...times)) : "—") +
                     " " +
@@ -1597,6 +1841,16 @@ function render() {
     click("discuss", () => openLink(selected.discussion));
     if (stocks) {
         loadDirectories();
+        change("onlineQuotes", () => {
+            state.onlineQuotes = $("onlineQuotes").checked;
+            updateWatchlist();
+        });
+        click("quoteRefresh", () => void refreshQuotes(true));
+        function updateWatchlist() {
+            stopQuotes();
+            update();
+            void refreshQuotes(true);
+        }
         root.querySelector("form").onsubmit = (e) => e.preventDefault();
         for (const k of ["market", "code", "name", "group"])
             $(k).oninput = (e) => {
@@ -1636,7 +1890,7 @@ function render() {
                         q.code +
                         " " +
                         (existing?.name || q.name);
-                update();
+                updateWatchlist();
                 $("grid").scrollLeft = 0;
                 document
                     .querySelector("tr.selected")
@@ -1700,7 +1954,7 @@ function render() {
                 removed = { i, row: state.stocks.splice(i, 1)[0] };
                 delete f.uid;
                 notice = "已移除 · " + selected.code;
-                update();
+                updateWatchlist();
             }
         });
         click("undo", () => {
@@ -1709,7 +1963,7 @@ function render() {
                 f.uid = removed.row.id;
                 notice = "已恢复 · " + removed.row.code;
                 removed = undefined;
-                update();
+                updateWatchlist();
             }
         });
         click("grouping", () => {
@@ -1730,7 +1984,7 @@ function render() {
                 state.stocks = next;
                 state.imported = stamp(Date.now());
                 notice = "已导入，保留较新报价";
-                update();
+                updateWatchlist();
             }
             catch (e) {
                 fail(e);
@@ -1773,7 +2027,10 @@ function render() {
 }
 function toggle() {
     hidden = !hidden;
+    stopQuotes();
     render();
+    if (!hidden)
+        void refreshQuotes(true);
 }
 window.addEventListener("blur", () => {
     if (state.blur && detail) {
@@ -1782,8 +2039,10 @@ window.addEventListener("blur", () => {
     }
 });
 document.addEventListener("visibilitychange", () => {
-    if (document.hidden)
+    if (document.hidden) {
+        stopQuotes();
         save();
+    }
     else
         tick(false);
 });

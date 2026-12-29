@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { chromium } from "playwright";
 import ts from "typescript";
 
-test("股票名录、名称和代码添加、筛选与重载", async (t) => {
+test("股票名录、名称和代码添加、三市场在线报价与 CSV 合并", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "work-symbols-"));
   const browser = await chromium.launch({
     channel: process.env.BROWSER_CHANNEL || "msedge",
@@ -21,6 +21,7 @@ test("股票名录、名称和代码添加、筛选与重载", async (t) => {
   page.setDefaultTimeout(6000);
   const errors = [],
     urls = [];
+  const quotes = new Map();
   page.on("pageerror", (e) => errors.push(e.message));
   await writeFile(join(dir, "state"), JSON.stringify({ tab: 8 }));
   await page.exposeFunction("call", async (op, key, value) => {
@@ -37,10 +38,17 @@ test("股票名录、名称和代码添加、筛选与重载", async (t) => {
       headers: { "Accept-Encoding": "gzip" },
       signal: AbortSignal.timeout(15000),
     });
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (key.startsWith("https://qt.gtimg.cn/q=")) {
+      for (const line of new TextDecoder("gbk").decode(bytes).split("\n")) {
+        const fields = line.split("~");
+        if (fields.length > 37) quotes.set(fields[2], fields);
+      }
+    }
     return {
       status: response.status,
       type: response.headers.get("content-type"),
-      parts: [Buffer.from(await response.arrayBuffer()).toString("base64")],
+      parts: [bytes.toString("base64")],
     };
   });
   const { files } = JSON.parse(await readFile("tsconfig.json", "utf8"));
@@ -146,5 +154,99 @@ test("股票名录、名称和代码添加、筛选与重载", async (t) => {
   await open();
   assert.equal(await page.locator("tbody tr").count(), 7);
   assert.equal(urls.length, 5);
+  assert.equal(await page.isChecked("#onlineQuotes"), false);
+  await page.selectOption("#mode", "数据库");
+  const settle = () =>
+    page.waitForFunction(() => !quoteBusy, null, { timeout: 22000 });
+  await page.check("#onlineQuotes");
+  await settle();
+  assert.equal(urls.length, 6);
+  assert.match(urls.at(-1), /^https:\/\/qt\.gtimg\.cn\/q=[a-zA-Z0-9.,-]+$/);
+  const online = await page.evaluate(() => state.stocks);
+  for (const [id, rawCode] of [
+    ["A:600519", "600519"],
+    ["HK:00700", "00700"],
+    ["US:AAPL", "AAPL.OQ"],
+  ]) {
+    const row = online.find((s) => s.id === id);
+    const raw = quotes.get(rawCode);
+    assert.ok(raw, id);
+    assert.equal(row.price, +raw[3]);
+    assert.equal(row.prev, +raw[4]);
+    assert.equal(
+      row.percent,
+      +(((+raw[3] - raw[4]) * 100) / raw[4]).toFixed(2),
+    );
+    assert.equal(row.quoted_at.replace(/\D/g, ""), raw[30].replace(/\D/g, ""));
+    assert.equal(
+      row.amount,
+      +(id.startsWith("A:") ? raw[35].split("/")[2] : raw[37]),
+    );
+    assert.equal(row.quote_source, "腾讯行情");
+    assert.equal(row.group, "测试分组");
+  }
+  const upload = async (text) => {
+    await page.setInputFiles("#csv", {
+      name: "quotes.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from("市场,代码,币种,价格,报价时间\n" + text),
+    });
+    await page.waitForFunction(
+      () => !document.querySelector("#csv").files.length,
+    );
+    await settle();
+  };
+  await upload("A,600519,CNY,1,2000-01-01\nUS,ZZZZZZZZZ,USD,10,2000-01-01");
+  assert.equal(
+    await page.evaluate(
+      () => state.stocks.find((s) => s.code === "600519").quote_source,
+    ),
+    "腾讯行情",
+  );
+  assert.match(await page.innerText("#quoteStatus"), /ZZZZZZZZZ/);
+  assert.equal(
+    await page.evaluate(
+      () => state.stocks.find((s) => s.code === "ZZZZZZZZZ").price,
+    ),
+    10,
+  );
+  await upload("HK,00700,HKD,120,2099-01-01");
+  assert.equal(
+    await page.evaluate(
+      () => state.stocks.find((s) => s.code === "00700").price,
+    ),
+    120,
+  );
+  assert.match(await page.innerText("#quoteStatus"), /保留 .* 条较新报价/);
+  const beforeRefresh = urls.length;
+  await page.click("#quoteRefresh");
+  await settle();
+  assert.equal(urls.length, beforeRefresh + 1);
+  await page.waitForTimeout(300);
+  await page.reload();
+  await open();
+  await settle();
+  assert.ok(await page.isChecked("#onlineQuotes"));
+  assert.equal(urls.length, beforeRefresh + 2);
+  await page.keyboard.press("Control+Shift+B");
+  await page.waitForSelector("#progress");
+  await page.evaluate(() => tick(true));
+  await settle();
+  assert.equal(urls.length, beforeRefresh + 2);
+  await page.keyboard.press("Control+Shift+B");
+  await settle();
+  assert.equal(urls.length, beforeRefresh + 3);
+  await page.uncheck("#onlineQuotes");
+  const count = urls.length;
+  await page.waitForTimeout(300);
+  await page.reload();
+  await open();
+  assert.equal(await page.isChecked("#onlineQuotes"), false);
+  assert.equal(urls.length, count);
+  assert.ok(
+    await page.evaluate(
+      () => state.stocks.find((s) => s.code === "AAPL").price > 0,
+    ),
+  );
   assert.deepEqual(errors, []);
 });

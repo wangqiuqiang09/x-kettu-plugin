@@ -10,6 +10,7 @@
     "src/data.ts",
     "src/reader.ts",
     "src/symbols.ts",
+    "src/quotes.ts",
     "src/transport.ts",
     "src/app.ts"
   ]

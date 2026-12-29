@@ -25,6 +25,9 @@ kettu.on("ui.message", async ({ frame, message }) => {
           /^https:\/\/www\.cninfo\.com\.cn\/new\/data\/(szse|hke)_stock\.json$/.test(
             key,
           ) ||
+          /^https:\/\/qt\.gtimg\.cn\/q=(?:(?:(?:sh|sz|bj)\d{6}|hk\d{5}|us[A-Z][A-Z.-]{0,11})(?:,|$)){1,30}$/.test(
+            key,
+          ) ||
           /^https:\/\/raw\.githubusercontent\.com\/irachex\/open-stock-data\/main\/symbols\/(AMEX|NYSE|NASDAQ)\.csv$/.test(
             key,
           )

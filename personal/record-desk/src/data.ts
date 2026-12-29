@@ -287,8 +287,10 @@ const stocksFields = {
   price: "最新价",
   percent: "涨跌幅 %",
   quoted_at: "报价时间",
+  quote_source: "行情来源",
   currency: "币种",
   change: "涨跌额",
+  prev: "前收",
   amount: "成交额",
   high: "最高价",
   low: "最低价",
@@ -402,6 +404,7 @@ function importCSV(text: string, stocks: Row[]) {
       group: r.group || old?.group || q.group,
       ...values,
       quoted_at: t,
+      quote_source: "CSV",
       imported_at: stamp(Date.now()),
     };
   }
