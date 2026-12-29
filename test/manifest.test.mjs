@@ -56,7 +56,7 @@ for (const NAME of ['ones', 'gitlab']) describe(NAME, () => {
     // The folder of the plugin in the repository the manifest names.
     const [, owner, repository] = /^https:\/\/github\.com\/([\w-]+)\/([\w.-]+)$/.exec(manifest.repository ?? '') ?? []
     assert.ok(owner && repository, `repository ${manifest.repository}`)
-    assert.equal(manifest.repository, 'https://github.com/wangqiuqiang09/kettu-plugin')
+    assert.equal(manifest.repository, 'https://github.com/wangqiuqiang09/x-kettu-plugin')
     assert.equal(manifest.homepage, `${manifest.repository}/tree/main/${NAME}`)
     assert.ok(
       Array.isArray(manifest.keywords) && manifest.keywords.length > 0 && manifest.keywords.every((word) => typeof word === 'string' && word.trim().length > 0),

@@ -6,8 +6,8 @@
   "author": {
     "name": "Kettu"
   },
-  "homepage": "https://github.com/wangqiuqiang09/kettu-plugin/tree/main/gitlab",
-  "repository": "https://github.com/wangqiuqiang09/kettu-plugin",
+  "homepage": "https://github.com/wangqiuqiang09/x-kettu-plugin/tree/main/gitlab",
+  "repository": "https://github.com/wangqiuqiang09/x-kettu-plugin",
   "license": "MIT",
   "keywords": [
     "gitlab",
