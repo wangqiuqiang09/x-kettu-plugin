@@ -33,6 +33,9 @@
   box-sizing: border-box;
 }
 [hidden],
+#state:empty,
+#status:empty,
+#status:not(:empty) + #totals,
 :empty#error,
 :empty#blocked {
   display: none !important;
@@ -106,7 +109,9 @@ button:hover,
   background: var(--range);
   color: var(--blue);
 }
-button:disabled {
+button:disabled,
+input:disabled {
+  cursor: default;
   opacity: 0.55;
 }
 .primary {
@@ -124,8 +129,124 @@ nav .active {
   border-color: var(--blue);
   font-weight: 600;
 }
-#totals {
+#totals,
+#status {
   margin-left: auto;
+}
+#status,
+#loadingNotes {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  padding-block: 6px;
+}
+#status::before,
+#loadingNotes::before {
+  content: '';
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid var(--edge);
+  border-top-color: var(--blue);
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to { transform: rotate(1turn); }
+}
+.skeleton {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  pointer-events: none;
+}
+.skeleton i {
+  height: 9px;
+  border-radius: 3px;
+  width: 56%;
+  background: var(--edge);
+}
+.skeleton i:nth-child(3n + 2) {
+  width: 72%;
+  margin-left: 6%;
+}
+.skeleton i:nth-child(3n) {
+  width: 35%;
+  margin-left: 6%;
+}
+header:has(#status:not(:empty)) #branches:empty::before {
+  content: '';
+  display: block;
+  width: min(80%, 225px);
+  height: 10px;
+  border-radius: 3px;
+  background: var(--soft);
+}
+.skeleton i:nth-child(5n) {
+  width: 46%;
+  margin-left: 12%;
+}
+.skeleton i:nth-child(7n) {
+  width: 27%;
+}
+.paths {
+  gap: 20px;
+  padding-left: 28px;
+}
+.paths i::before {
+  content: '';
+  display: block;
+  width: 9px;
+  height: 11px;
+  margin-left: -17px;
+  border-radius: 2px;
+  background: var(--edge);
+}
+.code-lines {
+  padding-left: clamp(84px, 14%, 122px);
+  background: linear-gradient(to right, var(--soft) 0 9%, var(--edge) 9% calc(9% + 1px), transparent 0);
+}
+.sheet {
+  margin-bottom: 14px;
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  padding-top: 66px;
+  position: relative;
+}
+.sheet::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 40px;
+  border-radius: 7px 7px 0 0;
+  background: var(--soft);
+  border-bottom: 1px solid var(--edge);
+}
+.sheet::after {
+  content: '';
+  position: absolute;
+  inset: 15px auto auto 16px;
+  width: 30%;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--edge);
+}
+.paths,
+.sheet {
+  animation: breathe 1.8s ease-in-out infinite alternate;
+}
+@keyframes breathe {
+  from { opacity: 0.55; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton,
+  #status::before,
+  #loadingNotes::before {
+    animation: none;
+  }
 }
 .tools {
   padding: 8px 14px;

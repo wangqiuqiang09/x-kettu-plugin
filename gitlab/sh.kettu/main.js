@@ -1633,13 +1633,14 @@ kettu.on('ui.message', async ({ view, params, frame, locale, message }) => {
           if (readers.get(frame) !== reader) return
           await send('rows', { file, rows: entry.rows })
         }
-      } catch (error) { await send('error', said(error, locale)) }
+      } catch (error) { await send('diffError', said(error, locale)) }
       for (let page = 1; readers.get(frame) === reader; page++) {
         const threads = await discussions(ref, page, 50)
         await send('threads', threads.map(t => ({ id: t.id, notes: t.notes.map((/** @type {any} */ n) =>
           ({ author: who(n.author), body: n.body, position: n.position, resolved: n.resolved })) })))
         if (threads.length < 50) break
       }
+      await send('complete', true)
       return
     }
     if (!['preview', 'submit', 'discard'].includes(type)) return

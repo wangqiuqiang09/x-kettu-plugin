@@ -11,7 +11,8 @@ const node = (tag, text = '', cls = '') => {
 }
 const narrow = matchMedia('(max-width:720px)')
 const tree = $('aside'),
-  pane = $('article')
+  pane = $('article'),
+  progress = $('#status')
 let generation = 0,
   data,
   write,
@@ -19,6 +20,7 @@ let generation = 0,
   editor,
   busy,
   parts,
+  loaded,
   threads,
   anchors
 const send = (type, args = {}) => host?.postMessage({ type, generation, ...args })
@@ -78,8 +80,8 @@ function locate(i) {
   file.scrollIntoView({ block: 'start' })
 }
 function directory() {
-  tree.replaceChildren()
   if (!data) return
+  tree.replaceChildren()
   const query = $('#search').value.toLowerCase()
   const dirs = new Map()
   data.files.forEach((f, i) => {
@@ -114,8 +116,22 @@ $('#search').oninput = () => {
   tree.hidden = false
   directory()
 }
+function skeleton(kind, count) {
+  const box = node('div', '', 'skeleton ' + kind)
+  box.setAttribute('aria-hidden', 'true')
+  for (let i = 0; i < count; i++) box.append(node('i'))
+  return box
+}
+function fileProgress() {
+  const total = data.files.length
+  progress.textContent = loaded < total ? tr('加载差异 ', 'Loading files ') + loaded + '/' + total : ''
+  pane.setAttribute('aria-busy', String(loaded < total))
+}
 function index(value) {
   data = value
+  pane.replaceChildren()
+  $('#search').disabled = $('#fold').disabled = !data.files.length
+  fileProgress()
   let add = 0,
     del = 0,
     known = 0
@@ -132,7 +148,7 @@ function index(value) {
     head.title = f.path
     head.append(node('span', f.path, 'path'), node('small', f.summary.split(' · ')[0]))
     stats(head, f)
-    file.append(head, node('div', '…', 'range'))
+    file.append(head, skeleton('code-lines', 3))
     pane.append(file)
   })
   const total = data.files.length
@@ -223,6 +239,8 @@ function rows({ file, rows }) {
     grid.append(anchor)
     anchors.set(coord(meta.old_path, meta.new_path, r.old_line, r.new_line), anchor)
   })
+  loaded++
+  fileProgress()
 }
 function discussion(t) {
   const note = node('div', '', 'note')
@@ -235,6 +253,7 @@ function discussion(t) {
 }
 function receive(event, value) {
   if (event === 'info') {
+    progress.textContent = tr('加载文件列表', 'Loading files')
     write = value.write
     $('#state').textContent = value.state
     $('#title').textContent = value.id + '  ' + value.title
@@ -252,6 +271,10 @@ function receive(event, value) {
   if (event === 'index') index(value)
   if (event === 'rows') rows(value)
   if (event === 'threads') value.forEach(discussion)
+  if (event === 'complete' || event === 'error') {
+    $('#loadingNotes').hidden = true
+    $('#discussions').removeAttribute('aria-busy')
+  }
   if (event === 'preview' && editor) {
     editor.key = value
     controls(true)
@@ -260,8 +283,16 @@ function receive(event, value) {
     busy = false
     load()
   }
-  if (event === 'error' || event === 'failure') {
-    if (!data) $('#count').textContent = '—'
+  if (event === 'error' || event === 'diffError') {
+    progress.textContent = ''
+    pane.setAttribute('aria-busy', 'false')
+    if (!data) {
+      tree.replaceChildren()
+      pane.replaceChildren()
+    }
+    for (const el of pane.querySelectorAll('.skeleton')) el.replaceWith(node('div', tr('加载失败', 'Load failed'), 'range'))
+  }
+  if (event === 'error' || event === 'diffError' || event === 'failure') {
     $('#error').textContent = value
     if (busy && editor) {
       editor.input.readOnly = false
@@ -275,14 +306,22 @@ function load() {
   parts = new Map()
   anchors = new Map()
   data = editor = null
-  selected = threads = 0
+  selected = threads = loaded = 0
   for (const el of [tree, pane, $('#notes'), $('#error'), $('#totals'), $('#blocked'), $('#overview')])
     el.replaceChildren()
   $('#state').textContent = $('#branches').textContent = ''
   $('#title').textContent = host?.params.id || 'GitLab'
   $('#changes').textContent = tr('变更', 'Changes')
   $('#merge').hidden = true
-  $('#count').textContent = tr('正在加载…', 'Loading…')
+  $('#count').textContent = ''
+  $('#search').disabled = $('#fold').disabled = true
+  progress.textContent = tr('加载合并请求', 'Loading merge request')
+  pane.setAttribute('aria-busy', 'true')
+  tree.append(skeleton('paths', 12))
+  pane.append(skeleton('code-lines sheet', 9), skeleton('code-lines sheet', 6))
+  $('#loadingNotes').textContent = tr('加载讨论…', 'Loading discussions…')
+  $('#loadingNotes').hidden = false
+  $('#discussions').setAttribute('aria-busy', 'true')
   $('#discussions').textContent = tr('讨论', 'Discussions')
   send('load')
 }
