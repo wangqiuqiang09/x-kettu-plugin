@@ -1,0 +1,10 @@
+{
+  "name": "gitlab-kettu",
+  "private": true,
+  "description": "Kettu GitLab plugin with merge request review support",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "typecheck": "tsc -p tsconfig.json"
+  }
+}
