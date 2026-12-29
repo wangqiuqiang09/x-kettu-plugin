@@ -15,7 +15,7 @@ Set it up
 4. Optionally enter a default project, as group/project, for projects that are not on GitLab.
 
 What it may do
-It talks to one GitLab: gitlab.com, or the server you entered in its place. Your token goes there and nowhere else. It reads the remote and the branch of the project in front to know which project it is, and adds to a message only what you mention. It cannot run commands, change your files, push, merge or approve.
+It talks to one GitLab: gitlab.com, or the server you entered in its place. Your token goes there and nowhere else. It reads the remote and the branch of the project in front to know which project it is, and adds to a message only what you mention. It cannot run commands, change your files, push or approve.
 
 Keep in mind
 - It sees and does what your token may.

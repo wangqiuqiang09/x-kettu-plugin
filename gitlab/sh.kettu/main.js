@@ -28,6 +28,17 @@
  * @property {boolean} [draft]
  * @property {string} [source_branch]
  * @property {string} [target_branch]
+ * @property {number} [source_project_id]
+ * @property {number} [target_project_id]
+ * @property {{ can_merge?: boolean }} [user]
+ * @property {boolean} [has_conflicts]
+ * @property {boolean} [work_in_progress]
+ * @property {boolean} [merge_when_pipeline_succeeds]
+ * @property {boolean} [auto_merge_enabled]
+ * @property {boolean} [squash]
+ * @property {boolean} [should_remove_source_branch]
+ * @property {boolean} [force_remove_source_branch]
+ * @property {string} [sha]
  * @property {string} [detailed_merge_status]
  * @property {Pipeline | null} [head_pipeline]
  */
@@ -146,11 +157,13 @@ async function readAll(handle, { most = MOST_ANSWER, end = false } = {}) {
   }
 }
 
-/** @param {string} path @param {{ method?: string, body?: Record<string, unknown>, timeoutMs?: number, log?: number }} [options] `log`: plain text, of which this many characters at the end are wanted */
-async function gitlab(path, { method = 'GET', body, timeoutMs, log } = {}) {
+/** @param {string} path @param {{ method?: string, body?: Record<string, unknown>, server?: string, timeoutMs?: number, log?: number }} [options] `log`: plain text, of which this many characters at the end are wanted */
+async function gitlab(path, { method = 'GET', body, server, timeoutMs, log } = {}) {
   const token = await readToken()
   if (method !== 'GET' && !token) throw new Error(NEEDS_TOKEN)
-  const answer = await kettu.call('network.open', `${await site()}/api/v4${path}`, {
+  const current = await site()
+  if (server && server !== current) throw new Error(STALE)
+  const answer = await kettu.call('network.open', `${current}/api/v4${path}`, {
     method,
     headers: { ...(token ? { 'private-token': token } : {}), ...(body ? { 'content-type': 'application/json; charset=utf-8' } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
@@ -175,6 +188,12 @@ async function gitlab(path, { method = 'GET', body, timeoutMs, log } = {}) {
     if (answer.status === 403) throw new Error(REFUSED)
     if (answer.status === 409) throw new Error(STALE)
     if ([400, 422].includes(answer.status)) throw new Error(INVALID)
+  }
+  if (path.endsWith('/merge') && answer.status >= 400 && answer.status < 500 && answer.status !== 408) {
+    /** @type {Record<number,string>} */
+    const reasons = { 400: '参数错误 / Invalid parameters', 401: '身份或合并权限不足 / Unauthorized', 403: '禁止合并 / Forbidden',
+      404: '项目或请求不可见 / Not found', 405: '合并条件未满足 / Not mergeable', 409: '源提交变化 / HEAD changed', 422: '合并失败 / Merge failed' }
+    throw new MergeError([answer.status, reasons[answer.status], why].filter(Boolean).join(' '))
   }
   if (answer.status === 401) throw new Error(token ? BAD_TOKEN : NEEDS_TOKEN)
   if (answer.status === 404) throw new Error(token ? NOTHING : `${NOTHING} Without a token only public projects can be read.`)
@@ -456,7 +475,7 @@ Object.assign(IN_CHINESE, {
 /** @typedef {Lines & { version_id?: number, old_path?: string, new_path?: string }} Location */
 /** @typedef {{ merge_request: string, project?: string }} Target */
 /** @typedef {{ path: string, method: 'POST' | 'PUT', body: Record<string, unknown> }} Write */
-/** @typedef {{ old_path: string, new_path: string, diff: string, collapsed?: boolean, too_large?: boolean, truncated?: boolean, binary?: boolean }} Diff */
+/** @typedef {{ old_path: string, new_path: string, diff: string, new_file?: boolean, deleted_file?: boolean, renamed_file?: boolean, collapsed?: boolean, too_large?: boolean, truncated?: boolean, binary?: boolean }} Diff */
 
 /** @param {unknown} n */
 const positive = (n) => typeof n === 'number' && Number.isSafeInteger(n) && n > 0
@@ -470,39 +489,67 @@ async function reviewRef({ merge_request, project }, { session }) {
 
 /** @param {Diff} file @returns {(Lines & { text: string })[]} */
 function diffLines(file) {
+  return patchRows(file).map(({ header, noNewline, ...line }) => line)
+}
+
+/** @param {Diff} file */
+const diffPath = file => file.old_path === file.new_path ? file.new_path : file.old_path + ' → ' + file.new_path
+
+/** @param {Diff} file @param {ReturnType<typeof patchRows>} rows @param {boolean} zh */
+function diffSummary(file, rows, zh) {
+  const renamed = file.renamed_file || file.old_path !== file.new_path
+  const kind = renamed ? (zh ? '重命名' : 'Renamed') : file.new_file ? (zh ? '新增' : 'Added') :
+    file.deleted_file ? (zh ? '删除' : 'Deleted') : (zh ? '修改' : 'Modified')
+  const detail = file.binary || /^(Binary files |GIT binary patch)/.test(file.diff) ? (zh ? '二进制' : 'Binary') :
+    file.collapsed ? (zh ? '已折叠' : 'Collapsed') : file.too_large ? (zh ? '文件过大' : 'Too large') :
+    file.truncated ? (zh ? '已截断' : 'Truncated') : !file.diff ? (renamed ? (zh ? '无文本差异' : 'No text changes') : (zh ? '无可用内容' : 'No content available')) :
+    !rows.length ? (zh ? '补丁格式异常或不完整' : 'Invalid or incomplete patch') :
+    '+' + rows.filter(r => !r.old_line).length + ' −' + rows.filter(r => !r.new_line).length
+  return kind + ' · ' + detail
+}
+
+/** @param {Diff} file @returns {(Lines & { text: string, header: string, noNewline: boolean })[]} */
+function patchRows(file) {
+  let range = ''
   if (!file?.old_path || !file.new_path || file.collapsed || file.too_large || file.truncated || file.binary || !file.diff) return []
   const rows = []
   let old = 0, next = 0, left = 0, right = 0
   for (const text of file.diff.split('\n')) {
     const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(text)
     if (header) {
-      if (left || right) return []
+      if (left || right || (rows.length && (Number(header[1]) + (header[2] === '0' ? 1 : 0) < old ||
+          Number(header[3]) + (header[4] === '0' ? 1 : 0) < next))) return []
+      range = text
       old = Number(header[1])
       next = Number(header[3])
       left = Number(header[2] ?? 1)
       right = Number(header[4] ?? 1)
       continue
     }
-    if (text.startsWith('\\ No newline at end of file')) continue
+    if (text.startsWith('\\ No newline at end of file')) {
+      if (!rows.length) return []
+      rows[rows.length - 1].noNewline = true
+      continue
+    }
     if (!left && !right && (!text || (!rows.length && /^(--- |\+\+\+ )/.test(text)))) continue
     if (!/^[ +\-]/.test(text)) return []
     const removed = text[0] === '-', added = text[0] === '+'
     if ((!added && (!positive(old) || --left < 0)) || (!removed && (!positive(next) || --right < 0))) return []
-    rows.push({ text, ...(!added && { old_line: old++ }), ...(!removed && { new_line: next++ }) })
+    rows.push({ text, header: range, noNewline: false, ...(!added && { old_line: old++ }), ...(!removed && { new_line: next++ }) })
   }
   return left || right ? [] : rows
 }
 
 /** @param {any} latest @param {any} version @param {any} refs */
 function versionData(latest, version, refs) {
-  if (!positive(latest?.id) || latest.id !== version?.id || (version.state && version.state !== 'collected') ||
-      version.overflow || !Array.isArray(version.diffs)) throw new Error(STALE)
+  if (!positive(latest?.id) || latest.id !== version?.id || (version.state && !['collected', 'overflow'].includes(version.state)) ||
+      !Array.isArray(version.diffs)) throw new Error(STALE)
   for (const key of ['base', 'start', 'head']) {
     const sha = refs?.[key + '_sha']
     if (typeof sha !== 'string' || !/^(?:[\da-f]{40}|[\da-f]{64})$/i.test(sha) ||
         sha !== latest[key + '_commit_sha'] || sha !== version[key + '_commit_sha']) throw new Error(STALE)
   }
-  return { id: version.id, files: /** @type {Diff[]} */ (version.diffs),
+  return { id: version.id, overflow: !!version.overflow || version.state === 'overflow', files: /** @type {Diff[]} */ (version.diffs),
     base_sha: refs.base_sha, start_sha: refs.start_sha, head_sha: refs.head_sha }
 }
 
@@ -517,7 +564,8 @@ async function currentDiff(ref, expected) {
 }
 
 /** @param {Location} location @param {ReturnType<typeof versionData>} version */
-function positionOf({ version_id, old_path, new_path, old_line, new_line }, { id, files, base_sha, start_sha, head_sha }) {
+function positionOf({ version_id, old_path, new_path, old_line, new_line }, { id, files, base_sha, start_sha, head_sha, overflow }) {
+  if (overflow) throw new Error(STALE)
   const file = files.find((f) => f.old_path === old_path && f.new_path === new_path)
   const line = file && diffLines(file).find((row) => row.old_line === old_line && row.new_line === new_line)
   if (!line || version_id !== id) throw new Error(STALE)
@@ -938,6 +986,152 @@ async function mine() {
   return { review, merges: assigned, issues: own }
 }
 
+class MergeError extends Error {}
+
+/** @param {Ref} ref @param {Item} mr @param {string} locale */
+async function mergeState(ref, mr, locale) {
+  const server = await site()
+  const [project, approvals, token] = await Promise.all([
+    gitlab(base(ref.project)).catch(() => null),
+    gitlab(pathOf(ref) + '/approval_state').catch(() => null),
+    readToken(),
+  ])
+  const state = mergeConditions(ref, mr, locale, server, project, approvals, !!token)
+  const { blockers, deletion } = state
+  const branch = !blockers.length && mr.source_project_id === project.id && typeof deletion === 'boolean' &&
+    await gitlab(base(ref.project) + '/repository/branches/' + encodeURIComponent(mr.source_branch ?? '')).catch(() => null)
+  const remove = branch?.protected === false && branch.default === false && branch.can_push === true &&
+    branch.commit?.id === mr.sha && mr.source_branch !== mr.target_branch ? deletion : undefined
+  const snapshot = JSON.stringify([state.conditions, remove])
+  return { ...state, server, remove, snapshot }
+}
+
+/** @param {Ref} ref @param {Item} mr @param {string} locale @param {string} server
+ * @param {any} project @param {any} approvals @param {boolean} token */
+function mergeConditions(ref, mr, locale, server, project, approvals, token) {
+  const zh = locale === 'zh-CN'
+  const rules = Array.isArray(approvals?.rules) ? approvals.rules.filter((/** @type {any} */ r) => r.approvals_required > 0) : null
+  const pending = rules?.filter((/** @type {any} */ r) => r.approved !== true)
+  const unknown = zh ? '未知' : 'Unknown'
+  const yes = zh ? '是' : 'Yes'
+  const no = zh ? '否' : 'No'
+  /** @param {unknown} flag */
+  const flagText = flag => flag === true ? yes : flag === false ? no : unknown
+  const ci = mr.head_pipeline?.status
+  const required = project?.only_allow_merge_if_pipeline_succeeds
+  const passed = ci === 'success' || (ci === 'skipped' && project?.allow_merge_on_skipped_pipeline === true)
+  const status = mr.detailed_merge_status
+  const fields = [
+    { label: zh ? '合并权限' : 'Can merge', value: flagText(mr.user?.can_merge) },
+    { label: zh ? '冲突' : 'Conflicts', value: flagText(mr.has_conflicts) },
+    { label: zh ? '审批规则通过数' : 'Approved rules', value: rules ? (rules.length ? (rules.length - pending.length) + '/' + rules.length : (zh ? '无需审批' : 'None required')) : unknown },
+    { label: zh ? '流水线必须通过' : 'Pipeline required', value: flagText(required) },
+  ]
+  const blockers = []
+  if (!token) blockers.push(words(locale)('needsToken'))
+  if (mr.state !== 'opened') blockers.push(mr.state)
+  if (mr.draft !== false || mr.work_in_progress) blockers.push(zh ? '草稿或草稿状态未知' : 'Draft or unknown draft status')
+  if (mr.merge_when_pipeline_succeeds || mr.auto_merge_enabled) blockers.push(zh ? '已安排自动合并' : 'Auto-merge scheduled')
+  if (mr.user?.can_merge !== true || mr.has_conflicts !== false) blockers.push(zh ? '请检查合并权限及冲突状态' : 'Check permissions and conflicts')
+  if (status !== 'mergeable') blockers.push(status ? reason(status, locale) : unknown)
+  if (pending?.length) blockers.push(zh ? '审批未完成' : 'Approval pending')
+  if (required && !passed) blockers.push(reason('ci_must_pass', locale))
+  if (!positive(project?.id) || project?.id !== mr.target_project_id || !positive(mr.source_project_id) ||
+      String(mr.iid) !== ref.number || !mr.source_branch || !mr.target_branch || typeof required !== 'boolean' ||
+      !/^(?:[\da-f]{40}|[\da-f]{64})$/i.test(mr.sha ?? '')) blockers.push(zh ? '项目、策略或提交信息不完整' : 'Missing project, policy or commit data')
+  const policy = project?.squash_option
+  const adjustable = ['default_on', 'default_off'].includes(policy)
+  const squash = adjustable ? mr.squash ?? (policy === 'default_on') : policy === 'always' ? true : policy === 'never' ? false : undefined
+  const deletion = mr.should_remove_source_branch ?? mr.force_remove_source_branch ?? project?.remove_source_branch_after_merge
+  const identity = [server, ref.project, mr.target_project_id, mr.iid, mr.source_project_id, mr.source_branch, mr.target_branch, mr.sha]
+  const conditions = [identity, policy, squash, deletion, mr.should_remove_source_branch, mr.force_remove_source_branch, project?.remove_source_branch_after_merge, required, project?.allow_merge_on_skipped_pipeline,
+    project?.merge_method, status, ci, mr.head_pipeline?.id, rules?.map((/** @type {any} */ r) => [r.id, r.approvals_required, r.approved])]
+  return { fields, blockers, conditions, adjustable, squash, deletion, flagText }
+}
+
+const merging = new Set()
+/** @param {ViewRequest} request @returns {Promise<PageViewData>} */
+async function mergePage({ params, locale }) {
+  const zh = locale === 'zh-CN'
+  const ref = await reviewRef({ merge_request: params.id }, {})
+  const mr = await gitlab(pathOf(ref))
+  const state = await mergeState(ref, mr, locale)
+  const { server, fields, blockers, adjustable, squash, remove, flagText } = state
+  const cancel = { id: 'cancel', label: zh ? '取消' : 'Cancel', open: { view: 'item', params: { id: params.id } } }
+  /** @type {PageBlock[]} */
+  const blocks = [
+    { type: 'heading', text: clip(params.id, 200) },
+    { type: 'code', code: [server, (mr.source_project_id === mr.target_project_id ? ref.project : '#' + mr.source_project_id) + ' / ' + mr.source_branch + ' → ' + ref.project + ' / ' + mr.target_branch,
+      'HEAD ' + mr.sha, ...fields.map(f => f.label + '  ' + f.value), 'CI  ' + (mr.head_pipeline?.status ?? '—'),
+      'Squash  ' + flagText(squash), (zh ? '删除源分支  ' : 'Remove source branch  ') +
+      (remove === undefined ? (zh ? '沿用 GitLab 设置' : 'Use GitLab settings') : flagText(remove))].join('\n') },
+  ]
+  const key = 'merge-' + mr.target_project_id + '-' + mr.iid + '-' + mr.sha
+  const last = !blockers.length && await kettu.call('storage.get', key)
+  if (last === server && mr.state === 'opened') blockers.push(zh ? '已提交，请刷新核实结果' : 'Submitted. Refresh to check the result.')
+  if (blockers.length) blocks.push({ type: 'notice', tone: 'warning', text: blockers.join(' · ') })
+  else {
+    const ticket = 'confirm-' + mr.target_project_id + '-' + Date.now() + '-' + ++draftNumber
+    await kettu.call('storage.set', 'pending-' + mr.target_project_id + '-' + mr.iid, [ticket, state.snapshot])
+    /** @type {import('../../types/index.d.ts').PageFormField[]} */
+    const options = []
+    if (adjustable) options.push({ key: 'squash', label: 'Squash', type: 'switch', value: squash })
+    if (remove !== undefined) options.push({ key: 'remove', label: zh ? '删除源分支' : 'Remove source branch', type: 'switch', value: remove })
+    const discard = { id: 'discard-' + ticket, label: cancel.label }
+    const submit = { id: ticket, label: zh ? '确认立即合并' : 'Confirm merge now', primary: true }
+    blocks.push(options.length ? { type: 'form', id: 'merge', fields: options, submit, actions: [discard] } : { type: 'buttons', actions: [submit, discard] })
+  }
+  return { blocks, actions: [...(blockers.length ? [cancel] : []), { id: 'refresh', label: zh ? '刷新' : 'Refresh', open: { view: 'merge', params } },
+    { id: 'browse', label: words(locale)('browse') }] }
+}
+
+/** @param {import('../../types/index.d.ts').ViewActionRequest} request */
+async function submitMerge({ params, action, values, locale }) {
+  const zh = locale === 'zh-CN'
+  const ref = await reviewRef({ merge_request: params.id }, {})
+  const path = pathOf(ref)
+  if (action.startsWith('discard-')) {
+    const pending = 'pending-' + action.split('-')[2] + '-' + ref.number
+    const ticket = await kettu.call('storage.get', pending)
+    if (Array.isArray(ticket) && action === 'discard-' + ticket[0]) await kettu.call('storage.delete', pending)
+    return { open: { view: 'item', params: { id: params.id } } }
+  }
+  const mr = await gitlab(path)
+  const pending = 'pending-' + mr.target_project_id + '-' + mr.iid
+  const state = await mergeState(ref, mr, locale)
+  const key = 'merge-' + mr.target_project_id + '-' + mr.iid + '-' + mr.sha
+  const open = { view: 'item', params: { id: params.id } }
+  const stale = { open, notice: zh ? '合并条件已变化或确认已失效，请重新确认' : 'Conditions changed or confirmation expired. Review again.' }
+  if (state.blockers.length || merging.has(key)) return stale
+  merging.add(key)
+  try {
+    const ticket = await kettu.call('storage.get', pending)
+    if (!Array.isArray(ticket) || ticket[0] !== action || ticket[1] !== state.snapshot ||
+        await kettu.call('storage.get', key) === state.server) return stale
+    const squash = state.adjustable && typeof values?.squash === 'boolean' ? values.squash : state.squash
+    const remove = state.remove !== undefined && typeof values?.remove === 'boolean' ? values.remove : state.remove
+    await kettu.call('storage.delete', pending)
+    await kettu.call('storage.set', key, state.server)
+    let notice = zh ? '结果待确认，请刷新或在 GitLab 查看' : 'Result pending. Refresh or check GitLab.'
+    try {
+      await gitlab(path + '/merge', { method: 'PUT', server: state.server, body: { sha: mr.sha, squash, should_remove_source_branch: remove } })
+    } catch (error) {
+      if (error instanceof MergeError) {
+        await kettu.call('storage.delete', key)
+        notice = error.message
+      }
+    }
+    const result = await gitlab(path, { server: state.server }).catch(() => null)
+    if (result?.state === 'merged') {
+      await kettu.call('storage.delete', key)
+      notice = zh ? '已合并' : 'Merged'
+    }
+    return { open, notice }
+  } finally {
+    merging.delete(key)
+  }
+}
+
 /** @param {ViewRequest} request @returns {Promise<import('../../types/index.d.ts').DetailViewData>} */
 async function details({ params, locale }) {
   const say = words(locale)
@@ -948,6 +1142,7 @@ async function details({ params, locale }) {
     item.description?.trim() || say('noText'),
     ...(notes ?? []).map((note) => `**${who(note.author)}** · ${day(note.created_at)}${note.position ? ` · \`${note.position.new_path ?? note.position.old_path}\`` : ''}\n\n${(note.body ?? '').trim()}`),
   ].join('\n\n---\n\n')
+  const checks = ref.kind === 'merge' && item.state === 'opened' ? await mergeState(ref, item, locale) : null
   const pipeline = item.head_pipeline
   return {
     title: item.title,
@@ -956,6 +1151,8 @@ async function details({ params, locale }) {
     badges: badges(item, locale),
     fields: [
       ...(ref.kind === 'merge' ? [{ label: say('branches'), value: `${item.source_branch} → ${item.target_branch}`, mono: true }] : []),
+      ...(checks?.fields ?? []),
+      ...(checks?.blockers.length ? [{ label: locale === 'zh-CN' ? '阻止原因' : 'Blocked', value: clip(checks.blockers.join(' · '), 240) }] : []),
       ...(pipeline ? [{ label: say('pipeline'), value: runState(pipeline.status, locale).text }] : []),
       ...(ref.kind === 'merge' && item.state === 'opened' && item.detailed_merge_status ? [{ label: say('mergeable'), value: reason(item.detailed_merge_status, locale) }] : []),
       { label: say('author'), value: who(item.author) },
@@ -965,6 +1162,7 @@ async function details({ params, locale }) {
     ],
     body: clip(text, 19_900),
     actions: [
+      ...(checks ? [{ id: 'merge', label: locale === 'zh-CN' ? '检查并合并' : 'Check and merge', open: { view: 'merge', params: { id: nameOf(ref) } } }] : []),
       ...(ref.kind === 'merge' ? [{ id: 'review', label: locale === 'zh-CN' ? '评审' : 'Review', primary: true, open: reviewLink(nameOf(ref), {}) }] : []),
       { id: 'browse', label: say('browse'), icon: 'globe', primary: ref.kind !== 'merge' },
       ...(pipeline ? [/** @type {Action} */ ({ id: 'pipeline', label: say('pipeline'), icon: 'rocket', open: { view: 'pipeline', params: { project: ref.project, id: String(pipeline.id) } } })] : []),
@@ -1148,26 +1346,74 @@ async function reviewPage({ params, locale }) {
   const fields = []
   if (params.mode === 'diff') {
     const version = await currentDiff(ref, params.version ? Number(params.version) : undefined)
+    const refs = [version.base_sha, version.start_sha, version.head_sha].join('-')
+    if (params.refs && params.refs !== refs) throw new Error(STALE)
+    const bound = { mode: 'diff', version: String(version.id), refs }
+    params = { ...params, ...bound }
+    actions.push({ id: 'browse', label: words(locale)('browse') })
+    if (version.overflow) blocks.push({ type: 'notice', tone: 'warning', text: zh ? '文件列表可能不完整，行内评论已停用。请在 GitLab 查看。' : 'Partial file list. Inline comments disabled. Check GitLab.' })
     if (params.file === undefined) {
       const files = version.files.slice(offset, offset + 10)
       paginate(10, files.length + offset < version.files.length)
       blocks.push({ type: 'heading', text: 'v' + version.id + ' · ' + version.head_sha })
-      files.forEach(({ old_path, new_path }, index) => {
-        const path = new_path === old_path ? new_path : old_path + ' → ' + new_path
-        blocks.push({ type: 'buttons', actions: [{ id: 'file-' + index, label: clip(path, 60), description: clip(path, 200),
-          open: reviewLink(id, { mode: 'diff', version: String(version.id), file: String(index + offset) }) }] })
+      if (!files.length) blocks.push({ type: 'heading', text: zh ? '没有可显示的文件' : 'No files available' })
+      files.forEach((file, index) => {
+        const path = diffPath(file)
+        blocks.push({ type: 'buttons', actions: [{ id: 'file-' + index, label: clip(path, 60),
+          description: clip(diffSummary(file, patchRows(file), zh) + ' · ' + path, 200),
+          open: reviewLink(id, { ...bound, file: String(index + offset) }) }] })
       })
       return page
     }
-    const file = version.files[Number(params.file)]
-    const lines = diffLines(file)
-    const chunk = lines.slice(offset, offset + 40)
-    if (!chunk.length) return { ...page, blocks: [...blocks, { type: 'notice', tone: 'warning', text: said(STALE, locale) }] }
-    paginate(40, offset + chunk.length < lines.length)
-    blocks.push({ type: 'code', title: clip(file.new_path, 120),
-      code: chunk.map((row) => lineLabel(row) + '  ' + clip(row.text, 1000)).join('\n') })
-    fields.push({ key: 'line', type: 'choice', label: zh ? '旧行 → 新行' : 'Old → new line',
-      options: chunk.map((row, i) => ({ value: String(offset + i), label: clip(lineLabel(row) + ' ' + row.text, 60) })) })
+    const index = Number(params.file)
+    const file = version.files[index]
+    if (!file) throw new Error(STALE)
+    const lines = patchRows(file)
+    const back = { ...bound, file: params.file, offset: String(offset) }
+    /** @type {Action[]} */
+    const navigation = [{ id: 'files', label: zh ? '文件列表' : 'Files', open: reviewLink(id, { ...bound, offset: String(Math.floor(index / 10) * 10) }) }]
+    if (index > 0) navigation.push({ id: 'prev-file', label: zh ? '上一文件' : 'Previous file', open: reviewLink(id, { ...bound, file: String(index - 1) }) })
+    if (index + 1 < version.files.length) navigation.push({ id: 'next-file', label: zh ? '下一文件' : 'Next file', open: reviewLink(id, { ...bound, file: String(index + 1) }) })
+    blocks.push({ type: 'buttons', actions: navigation }, { type: 'code', code: diffPath(file) },
+      { type: 'heading', text: diffSummary(file, lines, zh) })
+    if (!lines.length) return page
+    if (params.line !== undefined) {
+      const row = lines[Number(params.line)]
+      if (!row) throw new Error(STALE)
+      blocks.push({ type: 'buttons', actions: [{ id: 'back', label: zh ? '返回差异' : 'Back to changes', open: reviewLink(id, back) }] },
+        { type: 'heading', text: lineLabel(row) })
+      const start = Number(params.start ?? 0)
+      if (!Number.isSafeInteger(start) || start < 0 || start >= row.text.length) throw new Error(INVALID)
+      blocks.push({ type: 'code', code: row.text.slice(start, start + 4000) })
+      for (const step of [-4000, 4000]) {
+        const at = start + step
+        if (at >= 0 && at < row.text.length) actions.push({ id: 'part-' + at, label: step < 0 ? (zh ? '上一段' : 'Previous part') : (zh ? '下一段' : 'Next part'),
+          open: reviewLink(id, { ...params, start: String(at) }) })
+      }
+    } else {
+      const chunk = lines.slice(offset, offset + 40)
+      if (!chunk.length) throw new Error(STALE)
+      paginate(40, offset + chunk.length < lines.length)
+      /** @type {import('../../types/index.d.ts').TableBlock['rows']} */
+      const rows = []
+      chunk.forEach((row, i) => {
+        const n = String(offset + i)
+        if (!i || row.header !== chunk[i - 1].header) rows.push({ id: 'h' + n, cells: { code: clip(row.header, 400), sign: '⋯' } })
+        const sign = row.text[0]
+        rows.push({ id: n, cells: { old: row.old_line ?? null, next: row.new_line ?? null,
+          sign: sign === ' ' ? null : { value: sign, tone: sign === '+' ? 'success' : 'danger' },
+          code: clip(row.text.slice(1).replace(/^\s+/, spaces => spaces.replace(/\t/g, '    ').replace(/ /g, '\u00a0')), 500) },
+          actions: [{ id: 'line-' + n, label: write && !version.overflow ? (zh ? '查看并评论' : 'View and comment') : (zh ? '查看原文' : 'View line'),
+            open: reviewLink(id, { ...back, line: n }) }] })
+        if (row.noNewline) rows.push({ id: 'e' + n, cells: { code: zh ? '文件末尾无换行符' : 'No newline at end of file' } })
+      })
+      blocks.push({ type: 'table', columns: [{ key: 'old', label: zh ? '旧' : 'Old', mono: true },
+        { key: 'next', label: zh ? '新' : 'New', mono: true }, { key: 'sign', label: '±' },
+        { key: 'code', label: zh ? '代码' : 'Code', mono: true }], rows })
+      fields.push({ key: 'line', type: 'choice', label: zh ? '旧行 → 新行' : 'Old → new line',
+        options: chunk.map((row, i) => ({ value: String(offset + i), label: clip(lineLabel(row) + ' ' + row.text, 60) })) })
+    }
+    if (version.overflow) return page
   }
   if (params.discussion) {
     const operation = params.status === 'resolve' ? (zh ? '解决讨论' : 'Resolve') :
@@ -1218,8 +1464,10 @@ async function reviewAction({ params, action, values, locale }) {
   if (params.mode === 'diff') {
     const version = await currentDiff(ref, Number(params.version))
     const file = version.files[Number(params.file)]
-    const line = diffLines(file)[Number(values?.line)]
-    if (!line || typeof values?.line !== 'string' || !values.line) throw new Error(STALE)
+    if (params.refs !== [version.base_sha, version.start_sha, version.head_sha].join('-')) throw new Error(STALE)
+    const selected = params.line ?? values?.line
+    const line = diffLines(file)[Number(selected)]
+    if (!line || typeof selected !== 'string' || !selected) throw new Error(STALE)
     location = { version_id: version.id, old_path: file.old_path, new_path: file.new_path, old_line: line.old_line, new_line: line.new_line }
     request = commentRequest(ref, body, 'thread', undefined, positionOf(location, version))
   } else if (status) {
@@ -1237,6 +1485,7 @@ async function reviewAction({ params, action, values, locale }) {
 kettu.on('view.data', async (request) => {
   try {
     if (request.view === 'item') return await details(request)
+    if (request.view === 'merge') return await mergePage(request)
     if (request.view === 'review') return await reviewPage(request)
     if (request.view === 'pipeline') return await pipelinePage(request)
     if (request.view === 'job') return await jobPage(request)
@@ -1251,6 +1500,7 @@ kettu.on('view.data', async (request) => {
 
 /** @param {import('../../types/index.d.ts').ViewActionRequest} request @returns {Promise<import('../../types/index.d.ts').ViewActionResult>} */
 async function act({ view, action, row = '', params, values, context, locale }) {
+  if (view === 'merge' && /^(discard-)?confirm-/.test(action)) return submitMerge({ view, action, row, params, values, context, locale })
   if (view === 'review') return reviewAction({ view, action, row, params, values, context, locale })
   const say = words(locale)
   const open = async (/** @type {string} */ path) => {
@@ -1281,7 +1531,7 @@ async function act({ view, action, row = '', params, values, context, locale }) 
       return open(`${asked.project}/-/pipelines/${asked.id}`)
     }
     if (row.startsWith('project ')) return open(row.slice(8))
-    const id = view === 'item' ? params.id : row
+    const id = ['item','review','merge'].includes(view) ? params.id : row
     if (!id) return open((await inFront(params, context)).project ?? '')
     const ref = await refOf(id)
     return open(`${ref.project}/-/${ref.kind === 'merge' ? 'merge_requests' : 'issues'}/${ref.number}`)

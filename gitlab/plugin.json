@@ -624,6 +624,15 @@
           "icon": "tag"
         },
         {
+          "id": "merge",
+          "kind": "page",
+          "title": {
+            "en": "Confirm merge",
+            "zh-CN": "确认合并"
+          },
+          "icon": "pull-request"
+        },
+        {
           "id": "review",
           "kind": "page",
           "title": {
