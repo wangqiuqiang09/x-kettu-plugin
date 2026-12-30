@@ -12,7 +12,7 @@ const LISTENERS = { mentions: ['mention.search', 'mention.content'], views: ['vi
 /** Which calls of Kettu a permission lets the script make, so that none is asked for without use. */
 const USES = {
   'network:gitlab.com': ['gitlab.com'],
-  'network.custom': ['network.open'],
+  'network.custom': ['network.fetch', 'network.open'],
   tools: ['exports.'],
   'prompt.attach': ['mention.search'],
   'git.read': ['git.status'],
@@ -153,6 +153,7 @@ for (const NAME of ['ones', 'gitlab']) describe(NAME, () => {
     if (NAME === 'ones') assert.deepEqual([...new Set(called)].sort(), [
       'git.status',
       'network.close',
+      'network.fetch',
       'network.open',
       'network.read',
       'sessions.get',

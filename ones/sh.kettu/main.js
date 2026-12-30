@@ -1,6 +1,6 @@
 // @ts-check
 
-// ONES's work items, through its Open API (<server>/openapi/v2). The key goes to that one server, in a
+// ONES's work items, through its Open API. The key goes to that one server, in a
 // header, never in an address.
 
 /** @typedef {import('../../types/index.d.ts').PageBlock} PageBlock */
@@ -903,6 +903,10 @@ async function read(id, timeoutMs) {
 async function page(project, cursor, version) {
   checkConnection(version)
   const found = await ones(`/project/issues${ask({ limit: 100, cursor, projectID: project ?? undefined })}`)
+  return parseIssueList(found)
+}
+/** @param {any} found */
+function parseIssueList(found) {
   /** @type {Issue[]} */
   const list = Array.isArray(found?.list) ? found.list : []
   return {
@@ -913,18 +917,80 @@ async function page(project, cursor, version) {
     count: Number(found?.pageInfo?.totalCount),
   }
 }
+/** @param {string} project */
+function projectQuery(project) {
+  if (!LONG_ID.test(project)) return null
+  return `SELECT uuid FROM issue WHERE v$cursor > '' AND field006 = '${project}' ORDER BY field010 DESC LIMIT 1000, 50`
+}
+/** @param {string} project @param {number} version */
+async function projectIndex(project, version) {
+  const query = projectQuery(project)
+  if (!query) return null
+  const [where, token, team] = await Promise.all([site(), readToken(), teamId()])
+  checkConnection(version)
+  if (!token || !team) return null
+  const response = await kettu.call('network.fetch', `${where.server}/openapi/v3alpha/onesql/query${ask({ teamID: team })}`, {
+    method: 'POST',
+    headers: { accept: 'application/json', authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ query }),
+    timeoutMs: 1000,
+  })
+  return response.status === 200 ? JSON.parse(response.body) : null
+}
+
+/** @param {Awaited<ReturnType<typeof page>>} first @param {string} project @param {any} answer */
+function coversProject(first, project, answer) {
+  if (!first.more || !first.start || !first.end || /^\d+$/.test(first.start) || /^\d+$/.test(first.end)) return false
+  if (answer?.result !== 'SUCCESS' || ![undefined, '', 0, '0'].includes(answer.error_code)) return false
+  const result = answer.data
+  const info = result?.page_info
+  const rows = result?.data
+  if (!Array.isArray(rows) || !rows.length || info?.has_next_page !== false) return false
+  if ([answer, result, info].some(value => value.scan_limit_reached || value.truncated)) return false
+  if (info.total_count !== rows.length || info.page_count !== rows.length) return false
+  if (info.start_pos !== 0 || info.end_pos !== rows.length) return false
+  const items = first.list.filter(one => one.project?.id === project)
+  const ids = new Set(items.map(one => one.id))
+  if (ids.size !== items.length || ids.size !== rows.length) return false
+  return rows.every(row => {
+    const id = row?.item?.uuid
+    return typeof id === 'string' && LONG_ID.test(id) && ids.delete(id)
+  })
+}
+
 /**
  * Work items as ONES lists them, the newest pages, up to `max` of a hundred.
- * @param {{ project?: string | null, max?: number }} [options]
+ * @param {{ project?: string | null, max?: number, verifyProject?: boolean }} [options]
  * @returns {Promise<{ list: Issue[], more: boolean, max: number }>}
  */
-async function listed({ project = null, max = 3 } = {}) {
+async function listed({ project = null, max = 3, verifyProject } = {}) {
   const version = connectionVersion
   const key = `list ${await connection()} ${project ?? ''}`
   checkConnection(version)
   const kept = cache.get(key)
   if (kept && Date.now() - kept.at < 60_000 && kept.value.max >= max) return kept.value
-  const first = await page(project, '', version)
+  const readIndex = project && verifyProject ? () => projectIndex(project, version) : null
+  const value = await collectIssues(project, max, cursor => page(project, cursor, version), readIndex)
+  checkConnection(version)
+  if (project) await remember(project, value.list)
+  cache.set(key, { at: Date.now(), value })
+  return value
+}
+
+/**
+ * @param {string | null} project
+ * @param {number} max
+ * @param {(cursor: string) => ReturnType<typeof page>} readPage
+ * @param {(() => ReturnType<typeof projectIndex>) | null} readIndex
+ */
+async function collectIssues(project, max, readPage, readIndex) {
+  const opening = readPage('')
+  // The optional index must never delay the next cursor request.
+  const index = readIndex
+    ? Promise.race([readIndex().catch(() => null), opening.then(() => null)])
+    : null
+  const [first, answer] = await Promise.all([opening, index])
+  const complete = project && answer && coversProject(first, project, answer)
   const ids = new Set(first.list.map((one) => one.id))
   /** @type {Issue[]} */
   let all = first.list
@@ -940,7 +1006,7 @@ async function listed({ project = null, max = 3 } = {}) {
   if (more && all.length && first.count > all.length && /^\d+$/.test(first.start) && /^\d+$/.test(first.end)) {
     // Where the pages are counted from nothing, a list may begin with the oldest: then its end is read first.
     const offset = (/** @type {number} */ index) => String(Math.max(0, index - 100))
-    const last = await page(project, offset(first.count), version).catch(() => null)
+    const last = await readPage(offset(first.count)).catch(() => null)
     if (last?.list.length && at(last.list[0].createTime) > at(all[0].createTime)) {
       turned = true
       all = []
@@ -952,27 +1018,23 @@ async function listed({ project = null, max = 3 } = {}) {
           add(first.list)
           break
         }
-        const found = await page(project, cursor, version).catch(() => null)
+        const found = await readPage(cursor).catch(() => null)
         if (!found?.list.length) break
         add(found.list)
       }
       more = ids.size < first.count
     }
   }
-  for (let i = 1; !turned && more && i < max && first.end; i++) {
-    const found = await page(project, first.end, version)
+  for (let i = 1; !complete && !turned && more && i < max && first.end; i++) {
+    const found = await readPage(first.end)
     if (!found.list.length || found.end === first.end) break
     add(found.list)
     more = found.more
     first.end = found.end
   }
-  checkConnection(version)
   // Pagination offsets refer to the full response, even when ONES ignores projectID.
   const list = project ? all.filter((one) => one.project?.id === project) : all
-  if (project) await remember(project, list)
-  const value = { list, more, max }
-  cache.set(key, { at: Date.now(), value })
-  return value
+  return { list, more, max }
 }
 /** @type {Set<string>} */
 const noQuery = new Set()
@@ -2104,7 +2166,8 @@ async function boardPayload({ projectId, context, locale }) {
   const [{ own, picked, known: projects }, token, spot] = await Promise.all([projectContext(place), readToken(), home()])
   const meId = token ? await me().catch(() => null) : null
   const chosenId = projectId === '' || LONG_ID.test(projectId ?? '') ? /** @type {string} */ (projectId) : own?.id ?? picked.last ?? ''
-  if (!meId || !chosenId || !projects.some(one => one.id === chosenId)) await pendingBranch
+  const verified = Boolean(meId && chosenId && projects.some(one => one.id === chosenId))
+  if (!verified) await pendingBranch
   checkConnection(version)
   const branchItem = async () => {
     const hit = hitOf(await pendingBranch, projects)
@@ -2116,7 +2179,7 @@ async function boardPayload({ projectId, context, locale }) {
     named(),
     token && !chosenId ? searchIssues({ assignee: 'me', stage: 'open', limit: 200, route: 'list', timeoutMs: 20_000 }) : skipped(),
     chosenId ? sprintsOf(chosenId).then(current).catch(() => null) : skipped(),
-    chosenId ? listed({ project: chosenId, max: 5 }) : skipped(),
+    chosenId ? listed({ project: chosenId, max: 5, verifyProject: verified }) : skipped(),
     branchItem(),
   ])
   const branch = await pendingBranch
