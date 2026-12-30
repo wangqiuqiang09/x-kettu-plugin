@@ -68,7 +68,7 @@ const TEXT = {
     pendingApproval: 'Pending approval', toDo: 'To do', doing: 'In progress', done: 'Done', type: 'Type', priority: 'Priority', assignee: 'Assigned to', creator: 'Creator', nobody: 'Nobody', sprintOf: 'Sprint', epic: 'Epic', solver: 'Solver', solution: 'Solution', severity: 'Severity', hours: 'Estimated hours', points: 'Story points', progress: 'Progress', plan: 'Plan', due: 'Due', updated: 'Updated', createdOn: 'Created', archived: 'Archived', yes: 'Yes', no: 'No',
     move: 'Move to', approveSection: 'Approval & workflow', approveAction: 'Action / target status', approveComment: 'Approval comment (optional)', approveCommentHint: 'Sent with the workflow transition', syncComment: 'Also post as a work item comment', approveSubmit: 'Submit transition', assignMe: 'Assign to me', assigned: '{key} is yours now', moved: '{key} is now {status}', noText: 'No description.', related: 'Related work items', parent: 'Parent', subitem: 'Sub-item', subitems: 'Sub-items', attachments: 'Attachments, which only ONES shows', comments: 'Comments ({count})', lastComments: 'Last {shown} of {count} comments', comment: 'Comment', commentHint: 'Markdown works', send: 'Send', sent: 'Your comment is on {key}',
     commentEmpty: 'Write a comment first.', commentTooLong: 'The comment is too long (60,000 characters max).', needComment: 'This workflow step requires an approval comment. Enter one and submit again.', needWeb: 'This transition requires additional fields ({what}). Please complete it in ONES.', stateDrifted: 'Status changed elsewhere ({status}). Refreshed—please review before submitting.', partialCommentFailed: '{key} is now {status}, but syncing the comment failed. Your draft was kept.',
-    title: 'Title', description: 'Description', create: 'Create', created: 'Created {key}', me: 'Me', who: 'Assign to', assignTo: 'Name of the user to assign it to', failed: 'ONES could not be read', noProject: 'Pick a project first', noFolder: 'Open a project in Kettu first, so that the session has a folder to work in.',
+    title: 'Title', description: 'Description', create: 'Create', created: 'Created {key}', me: 'Me', who: 'Assign to', assignTo: 'Name of the user to assign it to', otherType: 'Other type', otherTypeHint: 'For a type not listed above, enter its name or ID. There are {count} types in total.', failed: 'ONES could not be read', noProject: 'Pick a project first', noFolder: 'Open a project in Kettu first, so that the session has a folder to work in.',
   },
   'zh-CN': {
     setUp: '连接你的 ONES', setUpText: '在插件设置里填写 ONES 的地址和 API 密钥。',
@@ -78,7 +78,7 @@ const TEXT = {
     pendingApproval: '待审批 / 评审', toDo: '待办', doing: '进行中', done: '已完成', type: '类型', priority: '优先级', assignee: '负责人', creator: '创建人', nobody: '未分配', sprintOf: '迭代', epic: '史诗', solver: '解决人', solution: '处理结果', severity: '严重程度', hours: '预估工时（小时）', points: '故事点', progress: '进度', plan: '计划', due: '截止日期', updated: '更新于', createdOn: '创建于', archived: '已归档', yes: '是', no: '否',
     move: '流转到', approveSection: '审批与状态流转', approveAction: '选择审批/流转动作', approveComment: '审批 / 流转意见（可选）', approveCommentHint: '将随工作流一并提交', syncComment: '同步发表为工作项评论', approveSubmit: '确认流转', assignMe: '指派给我', assigned: '{key} 已指派给你', moved: '{key} 已变为「{status}」', noText: '没有描述。', related: '相关工作项', parent: '父工作项', subitem: '子工作项', subitems: '子工作项', attachments: '附件（只能在 ONES 中查看）', comments: '评论（{count}）', lastComments: '最近 {shown} 条评论，共 {count} 条', comment: '评论', commentHint: '支持 Markdown', send: '发送', sent: '评论已发表到 {key}',
     commentEmpty: '请先输入评论内容。', commentTooLong: '评论内容过长，最多 60,000 个字符。', needComment: '该工作流节点要求填写审批意见，请补充后重新提交。', needWeb: '该流转还需填写其他必填项（{what}），请点击 ONES ↗ 在网页端补全。', stateDrifted: '工作项状态已在别处变更为「{status}」，已为你刷新，请核对后再提交。', partialCommentFailed: '{key} 已流转为「{status}」，但同步写入评论区失败，已保留草稿供重试。',
-    title: '标题', description: '描述', create: '创建', created: '已创建 {key}', me: '我', who: '指派给', assignTo: '填写负责人的姓名', failed: '无法读取 ONES', noProject: '请先选择项目', noFolder: '请先在 Kettu 里打开一个项目，这样会话才有工作目录。',
+    title: '标题', description: '描述', create: '创建', created: '已创建 {key}', me: '我', who: '指派给', assignTo: '填写负责人的姓名', otherType: '其他类型', otherTypeHint: '上面的类型未列出时，在这里填写名称或 ID；共 {count} 种类型。', failed: '无法读取 ONES', noProject: '请先选择项目', noFolder: '请先在 Kettu 里打开一个项目，这样会话才有工作目录。',
   },
 }
 /** @typedef {keyof typeof TEXT.en} Word */
@@ -1954,6 +1954,9 @@ async function newIssue({ params, locale }) {
   const project = await projectFor(params.project, {})
   const [kinds, user, people] = await Promise.all([typesFor(project.id, false).catch(() => []), me().catch(() => null), members().catch(() => [])])
   const usual = kinds.find((one) => /^(?:task|任务|工作项|item)$/i.test(one.name)) ?? kinds[0]
+  const shownKinds = kinds.slice(0, 50)
+  if (usual && !shownKinds.some((one) => one.id === usual.id)) shownKinds[shownKinds.length - 1] = usual
+  const moreKinds = kinds.length > shownKinds.length
   const to = [{ value: 'me', label: user ? say('me') : '' }, ...people.filter((one) => one.id !== user && one.name).slice(0, 49).map((one) => ({ value: one.id, label: clip(String(one.name), 60) }))]
   return {
     scope: [clip(`${project.name} (${project.identifier ?? project.id})`, 80)],
@@ -1962,7 +1965,8 @@ async function newIssue({ params, locale }) {
         type: 'form',
         id: 'new',
         fields: [
-          ...(kinds.length ? [{ key: 'type', type: /** @type {const} */ ('choice'), label: say('type'), options: kinds.map((one) => ({ value: one.id, label: clip(one.name, 60) })), value: usual?.id ?? kinds[0].id }] : []),
+          ...(kinds.length ? [{ key: 'type', type: /** @type {const} */ ('choice'), label: say('type'), options: shownKinds.map((one) => ({ value: one.id, label: clip(one.name, 60) })), value: usual?.id ?? shownKinds[0].id }] : []),
+          ...(moreKinds ? [{ key: 'typeOther', type: /** @type {const} */ ('text'), label: say('otherType'), description: say('otherTypeHint', { count: kinds.length }), maxLength: 100 }] : []),
           { key: 'title', type: 'text', label: say('title'), required: true, maxLength: 1024 },
           { key: 'description', type: 'text', label: say('description'), description: say('commentHint'), lines: 8, maxLength: 2000 },
           ...(to.length > 1 || user
@@ -2068,7 +2072,8 @@ async function act({ view, action, row = '', params, values = {}, context, local
   }
   if (action === 'create') {
     const project = await projectFor(params.project, {})
-    const id = await create(project, { title: String(values.title ?? ''), type: String(values.type ?? ''), description: String(values.description ?? ''), assignee: String(values.assignee ?? '') || 'me' })
+    const type = String(values.typeOther ?? '').trim() || String(values.type ?? '')
+    const id = await create(project, { title: String(values.title ?? ''), type, description: String(values.description ?? ''), assignee: String(values.assignee ?? '') || 'me' })
     const made = await read(id).catch(() => null)
     return { notice: say('created', { key: made ? keyOf(made) || id : id }), open: { view: 'issue', params: { id } } }
   }
