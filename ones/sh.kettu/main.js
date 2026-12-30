@@ -16,7 +16,7 @@
 /** @typedef {{ id?: string, name?: string, category?: string }} Status */
 /** @typedef {{ id: string, name: string, identifier?: string, isArchive?: boolean }} Project */
 /** @typedef {{ id: string, name: string, category?: string, buildIn?: boolean }} StatusDef */
-/** @typedef {{ id: string, name: string, isSubIssueType?: boolean, project?: { id: string; name?: string }[] }} TypeDef */
+/** @typedef {{ id: string, name: string, isSubIssueType?: boolean, project?: { id: string; name?: string }[], projects?: { id: string; name?: string }[] }} TypeDef */
 /** @typedef {{ id: string, name: string, builtIn?: boolean, typeEnum?: number, options?: { id?: string; value?: any }[] }} FieldDef */
 /** @typedef {{ id: string, name?: string, email?: string, staffID?: string }} Person */
 /** @typedef {{ id: string, createTime?: number, owner?: Ref, text?: string }} Comment */
@@ -1539,7 +1539,10 @@ async function findUser(text) {
 }
 /** The types a work item may have in a project. @param {string} project @param {boolean} below Whether it goes below another work item */
 async function typesFor(project, below) {
-  const fits = (/** @type {TypeDef} */ one) => Boolean(one.isSubIssueType) === below && (!one.project?.length || one.project.some((item) => item.id === project))
+  const fits = (/** @type {TypeDef} */ one) => {
+    const attached = one.projects ?? one.project
+    return Boolean(one.isSubIssueType) === below && (!attached?.length || attached.some((item) => item.id === project))
+  }
   /** @type {{ id: string; name: string }[] | null} */
   const own = below
     ? null
@@ -1547,7 +1550,7 @@ async function typesFor(project, below) {
         (found) => (Array.isArray(found?.list) && found.list.length ? /** @type {{ id: string; name: string }[]} */ (found.list) : null),
         () => null,
       )
-  return (own ?? (await types()).filter(fits)).map((one) => ({ id: String(one.id), name: String(one.name ?? '') }))
+  return (own ?? (await types())).filter(fits).map((one) => ({ id: String(one.id), name: String(one.name ?? '') }))
 }
 /** The name of a type of work item in a project. @param {Project} project @param {string | undefined} wanted @param {boolean} below */
 async function typeFor(project, wanted, below) {
