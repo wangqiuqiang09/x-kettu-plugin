@@ -93,7 +93,7 @@ function load() {
   generation++
   $('#error').textContent = ''
   $('#status').textContent = rendered ? tr('正在刷新', 'Refreshing') : tr('正在加载', 'Loading')
-  $('#skeleton').hidden = !!rendered
+  $('#loading').hidden = !!rendered
   $('#content').setAttribute('aria-busy', 'true')
   host?.postMessage({ type: 'load', generation })
 }
@@ -119,7 +119,7 @@ function receive(message) {
     $('#status').textContent = tr('同步列表', 'Loading lists')
     return
   }
-  $('#skeleton').hidden = true
+  $('#loading').hidden = true
   $('#content').setAttribute('aria-busy', 'false')
   $('#status').textContent = ''
   if (message.error) {
@@ -141,6 +141,7 @@ function theme({ mode }) {
   document.documentElement.classList.toggle('dark', mode === 'dark')
 }
 document.documentElement.lang = zh ? 'zh-CN' : 'en'
+$('#loading').setAttribute('aria-label', tr('正在加载', 'Loading'))
 $('#refresh').title = $('#refresh').ariaLabel = tr('刷新', 'Refresh')
 $('#refresh').onclick = load
 if (host) {

@@ -290,7 +290,7 @@
             "en": "ONES",
             "zh-CN": "ONES"
           },
-          "icon": "list"
+          "icon": "check"
         }
       ],
       "views": [
@@ -307,7 +307,7 @@
             "en": "Your work items, categorized by bugs, approvals, tasks and sprint.",
             "zh-CN": "你的工作项，以及按缺陷、审批、任务和迭代分类的项目视图。"
           },
-          "icon": "list",
+          "icon": "check",
           "pane": true
         },
         {
@@ -321,7 +321,7 @@
             "en": "Your work items, categorized by bugs, approvals, tasks and sprint.",
             "zh-CN": "你的工作项，以及按缺陷、审批、任务和迭代分类的项目视图。"
           },
-          "icon": "list"
+          "icon": "check"
         },
         {
           "id": "issue",
@@ -373,7 +373,7 @@
             "en": "Your work items, the sprint and the project's open work items.",
             "zh-CN": "你的工作项、当前迭代和项目中未完成的工作项。"
           },
-          "icon": "list"
+          "icon": "check"
         }
       ],
       "slots": [
@@ -384,7 +384,7 @@
             "en": "ONES",
             "zh-CN": "ONES"
           },
-          "icon": "list",
+          "icon": "check",
           "view": "ones"
         }
       ]

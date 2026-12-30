@@ -24,6 +24,7 @@ const send = (type, args) => navigation.send(type, args)
 
 function applyLabels() {
   document.documentElement.lang = zh ? 'zh-CN' : 'en'
+  $('#issue-loading').setAttribute('aria-label', tr('正在加载', 'Loading'))
   $('#assign-btn').textContent = tr('指派给我', 'Assign to me')
   $('#issue-native').textContent = tr('原生详情', 'Native view')
   $('#issue-reload').title = tr('刷新', 'Refresh')
@@ -358,6 +359,7 @@ export function receive(event, value) {
   if (event === 'detail') {
     const opening = !detail
     busy = false
+    $('#issue-loading').hidden = true
     selectedAction = null
     pendingPreview = null
     $('#issue-error').textContent = ''
@@ -426,6 +428,7 @@ export function receive(event, value) {
   }
   if (event === 'error' || event === 'failure') {
     busy = false
+    $('#issue-loading').hidden = true
     if (!detail) $('#title').textContent = tr('工作项加载失败', 'Could not load work item')
     $('#comment-submit').disabled = false
     if (detail) renderApproval(detail)
@@ -459,6 +462,7 @@ export function load(entry) {
   $('#sync-comment').checked = entry.sync ?? true
   applyLabels()
   $('.detail-split').hidden = true
+  $('#issue-loading').hidden = false
   $('#narrow-nav').hidden = true
   $('#issue-native').disabled = true
   $('#issue-web').disabled = true

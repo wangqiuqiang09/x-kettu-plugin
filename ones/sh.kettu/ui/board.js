@@ -39,6 +39,7 @@ const TABS = [
 const sortSelect = $('#sort')
 function applyLabels() {
   document.documentElement.lang = zh ? 'zh-CN' : 'en'
+  $('#loading').setAttribute('aria-label', tr('正在加载', 'Loading'))
   $('#new-btn').textContent = tr('+ 新建工作项', '+ New work item')
   $('#native').textContent = tr('原生视图', 'Native view')
   $('#reload').title = tr('刷新', 'Refresh')
@@ -367,6 +368,7 @@ function renderList() {
 export function receive(event, value) {
   if (event === 'board') {
     state = value
+    $('#loading').hidden = true
     $('#native').disabled = false
     $('#web').disabled = false
     $('#notice').textContent = ''
@@ -411,6 +413,7 @@ export function receive(event, value) {
   if (event === 'notice') $('#notice').textContent = value?.text || ''
   if (event === 'error' || event === 'failure') {
     searching = false
+    $('#loading').hidden = true
     $('#notice').textContent = ''
     $('#error').textContent = value?.message || String(value || '')
   }
@@ -445,6 +448,8 @@ export function load(entry, type) {
   state = null
   $('#tabs').replaceChildren()
   $('#list').replaceChildren()
+  $('#setup').hidden = true
+  $('#loading').hidden = false
   $('#main').hidden = true
   $('#branch-banner').hidden = true
   $('#new-btn').hidden = true
@@ -453,7 +458,7 @@ export function load(entry, type) {
   $('#state').textContent = 'ONES'
   $('#warnings').textContent = ''
   $('#error').textContent = ''
-  $('#notice').textContent = tr('正在加载…', 'Loading…')
+  $('#notice').textContent = ''
   send(type, { project: entry.project })
 }
 

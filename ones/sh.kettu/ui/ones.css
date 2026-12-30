@@ -250,6 +250,29 @@ nav button.active .badge-count {
   background: var(--green-soft);
   color: var(--green);
 }
+.loading-progress {
+  position: relative;
+  height: 3px;
+  flex-shrink: 0;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--blue) 10%, var(--paper));
+}
+.loading-progress::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 38%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--blue) 55%, var(--blue) 70%, transparent);
+  animation: ones-progress 1.25s ease-in-out infinite;
+}
+#status-pill:empty {
+  display: none;
+}
+@keyframes ones-progress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(264%); }
+}
 .branch-banner {
   display: flex;
   align-items: center;
@@ -678,6 +701,14 @@ main {
 }
 .narrow-nav {
   display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .loading-progress::before {
+    width: 100%;
+    background: var(--blue);
+    opacity: 0.5;
+    animation: none;
+  }
 }
 @media (max-width: 720px) {
   #issue-page header > .bar:first-child {
