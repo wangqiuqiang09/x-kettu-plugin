@@ -81,12 +81,14 @@ const words =
 
 const NEEDS_TOKEN = 'GitLab needs a personal access token for this. The user can add it in the settings of the GitLab plugin.'
 const BAD_TOKEN = 'GitLab does not accept the token. It may have expired or been revoked.'
+const ACCOUNT_CHANGED = 'GitLab settings changed. Refresh the page.'
 const NOTHING = 'GitLab found nothing there, or the token may not see it.'
 const REFUSED = 'GitLab refused. The token may lack the scope api, or this is turned off in the project.'
 /** What the pages say of an error in Chinese; agents read the English. @type {Record<string, string>} */
 const IN_CHINESE = {
   [NEEDS_TOKEN]: '这个操作需要 GitLab 个人访问令牌，请在插件设置里填写。',
   [BAD_TOKEN]: 'GitLab 不接受这个令牌，它可能已经过期或被撤销。',
+  [ACCOUNT_CHANGED]: 'GitLab 连接设置已更改，请刷新页面。',
   [NOTHING]: '在 GitLab 上没有找到，或者令牌没有查看权限。',
   [REFUSED]: 'GitLab 拒绝了请求。令牌可能缺少 api 权限，或者项目关闭了这个功能。',
 }
@@ -878,8 +880,13 @@ async function inFront(params, context) {
   return { project, git: git?.remote?.url && projectIn(git.remote.url, await site()) === project ? git : null }
 }
 
-/** @param {ViewRequest} request @param {((project: string | null) => Promise<void>) | null} onScope @returns {Promise<PageViewData>} */
-async function board({ params, context, locale }, onScope) {
+/**
+ * @param {ViewRequest} request
+ * @param {((project: string | null) => Promise<void>) | null} onScope
+ * @param {((data: PageViewData) => Promise<void>) | null} onPartial
+ * @returns {Promise<PageViewData>}
+ */
+async function board({ params, context, locale }, onScope, onPartial) {
   const say = words(locale)
   const [{ project, git }, token] = await Promise.all([inFront(params, context), readToken()])
   if (onScope) await onScope(project)
@@ -888,15 +895,24 @@ async function board({ params, context, locale }, onScope) {
   // A branch that is not the main one has its merge request and its pipeline at the top.
   const branch = git?.branch && git.branch !== git.defaultBranch ? git.branch : null
   const none = async () => /** @type {any[]} */ ([])
-  const asked = await Promise.allSettled([
+  const lists = Promise.allSettled([
     project ? merges(project, { limit: 30 }) : none(),
     project ? issues(project, { limit: 30 }) : none(),
     project ? pipelines(project, { limit: 30 }) : none(),
     project && branch ? merges(project, { source_branch: branch, limit: 3 }) : none(),
     project && branch ? pipelines(project, { ref: branch, limit: 1 }) : none(),
     token ? mine() : null,
-    token ? listOf(`/projects?${query({ membership: 'true', simple: 'true', order_by: 'last_activity_at', per_page: 50 })}`) : none(),
   ])
+  let pending = true
+  const projects = Promise.allSettled([
+    token ? listOf(`/projects?${query({ membership: 'true', simple: 'true', order_by: 'last_activity_at', per_page: 50 })}`) : none(),
+  ]).then(([result]) => {
+    pending = false
+    return result
+  })
+  const asked = await lists
+  if (project && token && pending && onPartial) await onPartial(boardData(project, branch, true, asked, locale))
+  asked.push(await projects)
   return boardData(project, branch, !!token, asked, locale)
 }
 
@@ -905,10 +921,11 @@ function boardData(project, branch, signedIn, asked, locale) {
   const say = words(locale)
   // One part that is turned off in the project does not take the others along.
   if (project && asked.slice(0, 3).every(({ status }) => status === 'rejected')) throw /** @type {PromiseRejectedResult} */ (asked[0]).reason
-  const [mergeList, issueList, pipelineList, branchMerges, branchPipelines, forUser, projectList] = /** @type {[Item[], Item[], Pipeline[], Item[], Pipeline[], Awaited<ReturnType<typeof mine>> | null, Project[]]} */ (asked.map((one) => (one.status === 'fulfilled' ? one.value : [])))
+  const [mergeList, issueList, pipelineList, branchMerges, branchPipelines, forUser, projectList = []] = /** @type {[Item[], Item[], Pipeline[], Item[], Pipeline[], Awaited<ReturnType<typeof mine>> | null, Project[]?]} */ (asked.map((one) => (one.status === 'fulfilled' ? one.value : [])))
   /** @param {number} index @param {import('../../types/index.d.ts').ListBlock} list @returns {PageBlock[]} */
   const part = (index, list) => {
     const one = asked[index]
+    if (!one) return [{ type: 'notice', id: 'loading-projects', text: locale === 'zh-CN' ? '正在加载项目…' : 'Loading projects…' }]
     return one.status === 'rejected' ? [{ type: 'notice', tone: 'warning', text: said(one.reason, locale) }] : [{ ...list, rows: list.rows.filter(fits) }]
   }
   /** @type {PageBlock[]} */
@@ -1499,7 +1516,7 @@ async function nativeData(request) {
     if (request.view === 'pipeline') return await pipelinePage(request)
     if (request.view === 'job') return await jobPage(request)
     if (request.view === 'new') return await newMerge(request)
-    return await board(request, null)
+    return await board(request, null, null)
   } catch (error) {
     const title = words(request.locale)('failed')
     if (request.view === 'item') return { title, body: said(error, request.locale) }
@@ -1687,9 +1704,10 @@ async function openRoute(destination) {
 }
 
 /** @typedef {import('../../types/index.d.ts').UiMessage} PageMessage */
-/** @typedef {{ generation: number, server: string, project?: string, actions: Map<string, Action> }} HomeBoard */
+/** @typedef {{ generation: number, server: string, account: number, project?: string, actions: Map<string, Action> }} HomeBoard */
 /** @type {Map<string, { generation: number, current?: HomeBoard }>} */
 const homeFrames = new Map()
+let accountVersion = 0
 
 /** @param {PageBlock[]} blocks @param {Map<string, Action>} actions */
 function collectActions(blocks, actions) {
@@ -1720,34 +1738,56 @@ async function homeMessage(request, m) {
     homeFrames.set(frame, reader)
     if (homeFrames.size > 24) homeFrames.delete(homeFrames.keys().next().value ?? '')
     try {
+      const account = accountVersion
       const server = await site()
       /** @type {HomeBoard} */
-      const current = { generation, server, actions: new Map() }
+      const current = { generation, server, account, actions: new Map() }
+      /** @param {PageViewData} data */
+      const send = async data => {
+        if (server !== await site() || account !== accountVersion) throw new Error(ACCOUNT_CHANGED)
+        if (homeFrames.get(frame) !== reader) return
+        if (reader.current === current) {
+          const tabs = data.blocks.find(block => block.type === 'tabs')
+          const projects = tabs?.tabs.find(tab => tab.id === 'projects')
+          if (!projects) return
+          collectActions(projects.blocks, current.actions)
+          await kettu.call('ui.postMessage', { generation, projects: projects.blocks }, { frame })
+          return
+        }
+        collectActions(data.blocks, current.actions)
+        reader.current = current
+        await kettu.call('ui.postMessage', { generation, board: data }, { frame })
+      }
       const data = await board(request, async project => {
         if (project) current.project = project
         if (homeFrames.get(frame) === reader)
           await kettu.call('ui.postMessage', { generation, scope: project || 'GitLab' }, { frame })
-      })
-      if (server !== await site()) throw new Error(STALE)
-      if (homeFrames.get(frame) !== reader) return
-      collectActions(data.blocks, current.actions)
-      reader.current = current
-      await kettu.call('ui.postMessage', { generation, board: data }, { frame })
+      }, send)
+      await send(data)
     } catch (error) {
-      await kettu.call('ui.postMessage', { generation, error: said(error, locale) }, { frame })
+      if (homeFrames.get(frame) !== reader) return
+      const reset = message(error) === ACCOUNT_CHANGED
+      if (reset) reader.current = undefined
+      await kettu.call('ui.postMessage', { generation, error: said(error, locale), reset }, { frame })
     }
     return
   }
   if (type !== 'action' || typeof action !== 'string' || typeof row !== 'string') return
   const current = previous?.current
   const button = current?.actions.get(action + ':' + row)
-  if (!current || !button || current.generation !== generation || current.server !== await site()) throw new Error(STALE)
+  if (!current || !button || current.generation !== generation) throw new Error(STALE)
+  if (current.server !== await site() || current.account !== accountVersion) throw new Error(ACCOUNT_CHANGED)
+  if (homeFrames.get(frame)?.current !== current) throw new Error(STALE)
   const params = current.project ? { ...request.params, project: current.project } : request.params
   const source = { ...request, params }
   const result = button.open ? { open: button.open } : await act({ ...source, action, row })
   if (result.error) throw new Error(result.error)
   if (result.open) await openRoute(nextRoute(source, result.open))
 }
+
+kettu.on('settings.changed', ({ key }) => {
+  if (key === 'token' || key === 'server') accountVersion++
+})
 
 /** @param {ReturnType<typeof versionData>} version @param {boolean} zh */
 function changesData(version, zh) {

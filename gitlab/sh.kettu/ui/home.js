@@ -62,6 +62,7 @@ function blockView(block) {
 }
 function selectTab(id) {
   const tab = tabs.find((item) => item.id === id)
+  if (!tab) return
   for (const button of document.querySelectorAll('.tabs button')) button.setAttribute('aria-pressed', String(button.id === id))
   $('#list').replaceChildren(...tab.blocks.map(blockView))
 }
@@ -96,6 +97,12 @@ function load() {
   $('#content').setAttribute('aria-busy', 'true')
   host?.postMessage({ type: 'load', generation })
 }
+function updateProjects(blocks) {
+  const tab = tabs.find(item => item.id === 'projects')
+  if (tab?.blocks[0]?.id !== 'loading-projects') return
+  tab.blocks = blocks
+  if ($('#projects').getAttribute('aria-pressed') === 'true') selectTab('projects')
+}
 function receive(message) {
   if (message.links) return nav.links(message.links)
   if (message.failure) {
@@ -103,6 +110,10 @@ function receive(message) {
     return
   }
   if (message.generation !== generation) return
+  if (message.projects) {
+    if (rendered === generation) updateProjects(message.projects)
+    return
+  }
   if (message.scope) {
     $('#project').textContent = $('#project').title = message.scope
     $('#status').textContent = tr('同步列表', 'Loading lists')
@@ -113,6 +124,13 @@ function receive(message) {
   $('#status').textContent = ''
   if (message.error) {
     $('#error').textContent = message.error
+    if (message.reset) {
+      clearTimeout(timer)
+      rendered = 0
+      tabs = []
+      $('#content').replaceChildren()
+      $('#project').textContent = $('#project').title = 'GitLab'
+    } else updateProjects([{ type: 'notice', text: message.error }])
     return
   }
   rendered = generation

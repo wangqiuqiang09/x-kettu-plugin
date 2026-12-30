@@ -93,6 +93,7 @@ const NEEDS_SERVER = 'The address of ONES is missing. The user can enter it in t
 const NO_ADDRESS = 'The address of ONES does not start with http:// or https://. The user can check it in the settings of the ONES plugin.'
 const NEEDS_TOKEN = 'ONES needs an API key for this. The user can add it in the settings of the ONES plugin.'
 const BAD_TOKEN = 'ONES does not accept the key. It may have been revoked, or it may not be a key of that ONES.'
+const CONNECTION_CHANGED = 'ONES settings changed. Refresh the page.'
 const NOT_ONES = 'This server does not answer as ONES does. Check its address in the settings.'
 const TOO_OLD = 'This ONES has no Open API v2, which it has from 3.14.117. Update it, or check its address in the settings.'
 const NO_TEAM = 'ONES did not say which team to work in. Enter the ID of your team under Team in the settings of the ONES plugin.'
@@ -104,6 +105,7 @@ const UNREACHED = 'ONES could not be reached.'
 const ELSEWHERE = 'ONES sends to another address,'
 /** What the pages say of an error; the texts above are for agents. @type {Record<string, [string, string]>} */
 const TO_USER = {
+  [CONNECTION_CHANGED]: [CONNECTION_CHANGED, 'ONES 连接设置已更改，请刷新页面。'],
   [NEEDS_SERVER]: ['Enter the address of your ONES in the settings of this plugin.', '还没有填写 ONES 的地址，请在插件设置里填写。'],
   [NO_ADDRESS]: ['The address of your ONES does not start with http:// or https://. Check it in the settings of this plugin.', 'ONES 地址需要以 http:// 或 https:// 开头，请检查插件设置里的地址。'],
   [NEEDS_TOKEN]: ['This needs an API key. Add it in the settings of this plugin.', '这个操作需要 ONES API 密钥，请在插件设置里填写。'],
@@ -882,15 +884,25 @@ async function remember(project, issues) {
   await kettu.call('storage.set', 'index', all).catch(() => null)
 }
 
+let connectionVersion = 0
+kettu.on('settings.changed', ({ key }) => {
+  if (['server', 'team', 'token'].includes(key)) connectionVersion++
+})
+/** @param {number} version */
+function checkConnection(version) {
+  if (version !== connectionVersion) throw new Error(CONNECTION_CHANGED)
+}
+
 /** @param {string} id @param {number} [timeoutMs] @returns {Promise<Issue>} */
 async function read(id, timeoutMs) {
   const issue = await ones(`/project/issues/${id}`, { timeoutMs })
   await remember(issue?.project?.id, [issue])
   return issue
 }
-/** One page of a hundred work items. @param {{ project?: string | null, cursor?: string, timeoutMs?: number }} [options] */
-async function page({ project = null, cursor = '', timeoutMs } = {}) {
-  const found = await ones(`/project/issues${ask({ limit: 100, cursor, projectID: project ?? undefined })}`, { timeoutMs })
+/** @param {string | null} project @param {string} cursor @param {number} version */
+async function page(project, cursor, version) {
+  checkConnection(version)
+  const found = await ones(`/project/issues${ask({ limit: 100, cursor, projectID: project ?? undefined })}`)
   /** @type {Issue[]} */
   const list = Array.isArray(found?.list) ? found.list : []
   return {
@@ -907,10 +919,12 @@ async function page({ project = null, cursor = '', timeoutMs } = {}) {
  * @returns {Promise<{ list: Issue[], more: boolean, max: number }>}
  */
 async function listed({ project = null, max = 3 } = {}) {
+  const version = connectionVersion
   const key = `list ${await connection()} ${project ?? ''}`
+  checkConnection(version)
   const kept = cache.get(key)
   if (kept && Date.now() - kept.at < 60_000 && kept.value.max >= max) return kept.value
-  const first = await page({ project })
+  const first = await page(project, '', version)
   const ids = new Set(first.list.map((one) => one.id))
   /** @type {Issue[]} */
   let all = first.list
@@ -926,7 +940,7 @@ async function listed({ project = null, max = 3 } = {}) {
   if (more && all.length && first.count > all.length && /^\d+$/.test(first.start) && /^\d+$/.test(first.end)) {
     // Where the pages are counted from nothing, a list may begin with the oldest: then its end is read first.
     const offset = (/** @type {number} */ index) => String(Math.max(0, index - 100))
-    const last = await page({ project, cursor: offset(first.count) }).catch(() => null)
+    const last = await page(project, offset(first.count), version).catch(() => null)
     if (last?.list.length && at(last.list[0].createTime) > at(all[0].createTime)) {
       turned = true
       all = []
@@ -938,7 +952,7 @@ async function listed({ project = null, max = 3 } = {}) {
           add(first.list)
           break
         }
-        const found = await page({ project, cursor }).catch(() => null)
+        const found = await page(project, cursor, version).catch(() => null)
         if (!found?.list.length) break
         add(found.list)
       }
@@ -946,12 +960,13 @@ async function listed({ project = null, max = 3 } = {}) {
     }
   }
   for (let i = 1; !turned && more && i < max && first.end; i++) {
-    const found = await page({ project, cursor: first.end })
+    const found = await page(project, first.end, version)
     if (!found.list.length || found.end === first.end) break
     add(found.list)
     more = found.more
     first.end = found.end
   }
+  checkConnection(version)
   // Pagination offsets refer to the full response, even when ONES ignores projectID.
   const list = project ? all.filter((one) => one.project?.id === project) : all
   if (project) await remember(project, list)
@@ -1259,10 +1274,15 @@ function hitOf(branch, known) {
   }
   return null
 }
+/** @param {Place} place */
+async function projectContext(place) {
+  const [picked, given, known] = await Promise.all([picks(), setting('defaultProject'), named()])
+  const own = known.find((one) => one.id && one.id === picked[place.project ?? '']) ?? (given ? await projectOf(given).catch(() => null) : null)
+  return { own, picked, known }
+}
 /** Where the user is: the branch, the project of ONES picked for it, and the work item the branch names. @param {Place} place */
 async function here(place) {
-  const [branch, picked, given, known] = await Promise.all([branchOf(place), picks(), setting('defaultProject'), named()])
-  const own = known.find((one) => one.id && one.id === picked[place.project ?? '']) ?? (given ? await projectOf(given).catch(() => null) : null)
+  const [branch, { own, known }] = await Promise.all([branchOf(place), projectContext(place)])
   return { branch, project: own, hit: hitOf(branch, known) }
 }
 /** @param {string | undefined} given @param {Caller} caller @returns {Promise<Project>} */
@@ -2076,25 +2096,31 @@ function boardItemOf(issue, spot, meId, locale) {
 
 /** @param {{ projectId?: string, context?: ViewContext, locale: string }} input */
 async function boardPayload({ projectId, context, locale }) {
+  const version = connectionVersion
   const say = words(locale)
   if (!(await setting('server'))) return { configured: false, title: say('setUp'), description: say('setUpText') }
   const place = placeOf(context) ?? (await recentPlace())
-  const [{ branch, hit, project: own }, token, picked, spot] = await Promise.all([
-    here(place),
-    readToken(),
-    picks(),
-    home(),
-  ])
+  const pendingBranch = branchOf(place)
+  const [{ own, picked, known: projects }, token, spot] = await Promise.all([projectContext(place), readToken(), home()])
   const meId = token ? await me().catch(() => null) : null
   const chosenId = projectId === '' || LONG_ID.test(projectId ?? '') ? /** @type {string} */ (projectId) : own?.id ?? picked.last ?? ''
+  if (!meId || !chosenId || !projects.some(one => one.id === chosenId)) await pendingBranch
+  checkConnection(version)
+  const branchItem = async () => {
+    const hit = hitOf(await pendingBranch, projects)
+    if (version !== connectionVersion || !hit || (chosenId && hit.project.id !== chosenId)) return null
+    return byNumber(hit.project.id, hit.number).catch(() => null)
+  }
   const skipped = () => Promise.resolve(null)
   const asked = await Promise.allSettled([
     named(),
     token && !chosenId ? searchIssues({ assignee: 'me', stage: 'open', limit: 200, route: 'list', timeoutMs: 20_000 }) : skipped(),
     chosenId ? sprintsOf(chosenId).then(current).catch(() => null) : skipped(),
     chosenId ? listed({ project: chosenId, max: 5 }) : skipped(),
-    hit && (!chosenId || hit.project.id === chosenId) ? byNumber(hit.project.id, hit.number).catch(() => null) : skipped(),
+    branchItem(),
   ])
+  const branch = await pendingBranch
+  checkConnection(version)
   const failed = asked.filter((one) => one.status === 'rejected')
   if (failed.length && asked.every((one) => one.status === 'rejected' || one.value === null)) throw /** @type {PromiseRejectedResult} */ (failed[0]).reason
   const [listRes, mineRes, sprintRes, itemsRes, branchRes] = /** @type {[PromiseSettledResult<Project[]>, PromiseSettledResult<{ list: Issue[], more: boolean } | null>, PromiseSettledResult<Sprint | null>, PromiseSettledResult<{ list: Issue[], more: boolean } | null>, PromiseSettledResult<Issue | null>]} */ (asked)
