@@ -4,6 +4,7 @@
 // header, never in an address.
 
 /** @typedef {import('../../types/index.d.ts').PageBlock} PageBlock */
+/** @typedef {import('../../types/index.d.ts').PageFormField} PageFormField */
 /** @typedef {import('../../types/index.d.ts').ViewBadge} ViewBadge */
 /** @typedef {import('../../types/index.d.ts').ViewAction} Action */
 /** @typedef {import('../../types/index.d.ts').ViewRequest} ViewRequest */
@@ -1541,7 +1542,7 @@ async function findUser(text) {
 async function typesFor(project, below) {
   const fits = (/** @type {TypeDef} */ one) => {
     const attached = one.projects ?? one.project
-    return Boolean(one.isSubIssueType) === below && (!attached?.length || attached.some((item) => item.id === project))
+    return Boolean(one.isSubIssueType) === below && (attached === undefined || attached.some((item) => item.id === project))
   }
   /** @type {{ id: string; name: string }[] | null} */
   const own = below
@@ -1566,9 +1567,10 @@ async function typeFor(project, wanted, below) {
   if (!usual) throw new Error(`ONES says nothing of the types ${project.identifier ?? project.name} takes for this. Name one.`)
   return usual
 }
-/** @param {Project} project @param {{ title: string, type?: string, description?: string, priority?: string, assignee?: string, due?: string, sprint?: string, parent?: string }} given @returns {Promise<string>} its UUID */
-async function create(project, { title, type, description, priority, assignee, due, sprint, parent }) {
+/** @param {Project} project @param {{ title: string, type?: string, description?: string, priority?: string, assignee?: string, due?: string, sprint?: string, parent?: string, form?: Record<string, any> }} given @returns {Promise<string>} its UUID */
+async function create(project, { title, type, description, priority, assignee, due, sprint, parent, form }) {
   const [kind, user, option, iteration] = await Promise.all([typeFor(project, type, Boolean(parent)), findUser(assignee?.trim() || 'me'), priority?.trim() ? optionFor(FIELD.priority, priority) : null, sprint?.trim() ? sprintFor(project.id, sprint) : null])
+  const extra = form ? await customFieldValues(project.id, kind.id, form).catch(() => []) : []
   const made = await ones('/project/issues', {
     method: 'POST',
     body: {
@@ -1583,6 +1585,7 @@ async function create(project, { title, type, description, priority, assignee, d
         ...(option ? [{ fieldID: FIELD.priority, type: 1, value: option.id }] : []),
         ...(dueMs(due ?? '') ? [{ fieldID: FIELD.due, type: 5, value: dueMs(due ?? '') }] : []),
         ...(iteration ? [{ fieldID: FIELD.sprint, type: 7, value: iteration.id }] : []),
+        ...extra,
       ],
     },
   })
@@ -1951,6 +1954,82 @@ async function searchPage({ params, locale, context }) {
   return { blocks: [searchForm(say, text), { type: 'list', id: 'found', rows: rows(list, locale), empty: { title: say('noFound') } }, ...cut(more, list.length, say)] }
 }
 
+/** ONES custom field types the new work item page can show, with their field value type. @type {Record<string, number>} */
+const FORM_FIELD_TYPES = { single_option: 1, multi_option: 16, single_line_text: 2, text: 2, multi_line_text: 15, richtext: 20, rich_text: 20, date: 5 }
+/** @param {string} project @param {string} type @returns {Promise<{ id: string, name: string, fieldType: string, required: boolean, options: { id: string, name: string }[] }[]>} */
+async function formFieldsFor(project, type) {
+  return cached(
+    `formfields ${await connection()} ${project} ${type}`,
+    async () => {
+      const found = await ones('/project/issueFormFields', { method: 'POST', body: { project_uuid: project, issue_type_uuids: [type] } }).catch(() => [])
+      /** @type {any[]} */
+      const list = Array.isArray(found) ? found : Array.isArray(found?.list) ? found.list : []
+      const usable = list.filter((one) => one && !one.builtIn && !one.readonly && FORM_FIELD_TYPES[one.fieldType])
+      return Promise.all(
+        usable.map(async (one) => ({
+          id: String(one.id),
+          name: String(one.name ?? one.id),
+          fieldType: String(one.fieldType),
+          required: one.required === true,
+          options: one.fieldType === 'single_option' || one.fieldType === 'multi_option' ? await optionsOf(one.id).catch(() => []) : [],
+        })),
+      )
+    },
+    60_000,
+  )
+}
+/** @param {{ id: string, name: string, fieldType: string, required: boolean, options: { id: string, name: string }[] }[]} fields @returns {PageFormField[]} */
+function customFormFields(fields) {
+  /** @type {PageFormField[]} */
+  const out = []
+  for (const one of fields.slice(0, 20)) {
+    const key = `f_${one.id}`
+    const label = clip(one.name, 60)
+    if (one.fieldType === 'single_option' || one.fieldType === 'multi_option') {
+      const options = one.options.slice(0, 50).map((option) => ({ value: option.id, label: clip(option.name, 60) }))
+      if (!options.length) continue
+      if (one.fieldType === 'multi_option') out.push({ key, type: 'choices', label, options, value: [] })
+      else out.push({ key, type: 'choice', label, options, value: options[0].value })
+      continue
+    }
+    const lines = one.fieldType === 'richtext' || one.fieldType === 'rich_text' ? 8 : one.fieldType === 'multi_line_text' ? 4 : 0
+    out.push({
+      key,
+      type: 'text',
+      label,
+      ...(lines ? { lines, maxLength: 2000 } : { maxLength: 500 }),
+      ...(one.fieldType === 'date' ? { placeholder: 'YYYY-MM-DD' } : {}),
+      ...(one.required ? { required: true } : {}),
+    })
+  }
+  return out
+}
+/** @param {string} project @param {string} type @param {Record<string, any>} values */
+async function customFieldValues(project, type, values) {
+  const fields = await formFieldsFor(project, type)
+  /** @type {{ fieldID: string, type: number, value: any }[]} */
+  const out = []
+  for (const one of fields) {
+    const raw = values[`f_${one.id}`]
+    if (raw === undefined || raw === null || raw === '' || (Array.isArray(raw) && !raw.length)) continue
+    const valueType = FORM_FIELD_TYPES[one.fieldType]
+    if (!valueType) continue
+    if (Array.isArray(raw)) {
+      const list = raw.map((item) => String(item)).filter(Boolean)
+      if (list.length) out.push({ fieldID: one.id, type: valueType, value: list })
+      continue
+    }
+    const text = String(raw).trim()
+    if (!text) continue
+    if (one.fieldType === 'richtext' || one.fieldType === 'rich_text') out.push({ fieldID: one.id, type: valueType, value: toHtml(text) })
+    else if (one.fieldType === 'date') {
+      const at = dueMs(text)
+      if (at) out.push({ fieldID: one.id, type: valueType, value: at })
+    } else out.push({ fieldID: one.id, type: valueType, value: text })
+  }
+  return out
+}
+
 /** @param {ViewRequest} request @returns {Promise<PageViewData>} */
 async function newIssue({ params, locale }) {
   const say = words(locale)
@@ -1960,6 +2039,7 @@ async function newIssue({ params, locale }) {
   const shownKinds = kinds.slice(0, 50)
   if (usual && !shownKinds.some((one) => one.id === usual.id)) shownKinds[shownKinds.length - 1] = usual
   const moreKinds = kinds.length > shownKinds.length
+  const custom = kinds.length === 1 ? await formFieldsFor(project.id, kinds[0].id).catch(() => []) : []
   const to = [{ value: 'me', label: user ? say('me') : '' }, ...people.filter((one) => one.id !== user && one.name).slice(0, 49).map((one) => ({ value: one.id, label: clip(String(one.name), 60) }))]
   return {
     scope: [clip(`${project.name} (${project.identifier ?? project.id})`, 80)],
@@ -1972,6 +2052,7 @@ async function newIssue({ params, locale }) {
           ...(moreKinds ? [{ key: 'typeOther', type: /** @type {const} */ ('text'), label: say('otherType'), description: say('otherTypeHint', { count: kinds.length }), maxLength: 100 }] : []),
           { key: 'title', type: 'text', label: say('title'), required: true, maxLength: 1024 },
           { key: 'description', type: 'text', label: say('description'), description: say('commentHint'), lines: 8, maxLength: 2000 },
+          ...customFormFields(custom),
           ...(to.length > 1 || user
             ? [{ key: 'assignee', type: /** @type {const} */ ('choice'), label: say('who'), options: to.filter((one) => one.label), value: user ? 'me' : to.find((one) => one.value !== 'me')?.value }]
             : [{ key: 'assignee', type: /** @type {const} */ ('text'), label: say('assignTo'), required: true, maxLength: 60 }]),
@@ -2076,7 +2157,7 @@ async function act({ view, action, row = '', params, values = {}, context, local
   if (action === 'create') {
     const project = await projectFor(params.project, {})
     const type = String(values.typeOther ?? '').trim() || String(values.type ?? '')
-    const id = await create(project, { title: String(values.title ?? ''), type, description: String(values.description ?? ''), assignee: String(values.assignee ?? '') || 'me' })
+    const id = await create(project, { title: String(values.title ?? ''), type, description: String(values.description ?? ''), assignee: String(values.assignee ?? '') || 'me', form: values })
     const made = await read(id).catch(() => null)
     return { notice: say('created', { key: made ? keyOf(made) || id : id }), open: { view: 'issue', params: { id } } }
   }
