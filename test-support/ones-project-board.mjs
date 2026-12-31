@@ -6,7 +6,7 @@ import { launchBrowser } from './browser.mjs'
 
 export async function projectBoard(t) {
   const files = new Map()
-  for (const file of ['board.html', 'navigation.js', 'board.js', 'issue.js', 'ones.css']) {
+  for (const file of ['board.html', 'navigation.js', 'board.js', 'creator.js', 'issue.js', 'ones.css']) {
     files.set('/' + file, readFileSync(new URL('../ones/sh.kettu/ui/' + file, import.meta.url)))
   }
   const server = createServer(({ url }, response) => {

@@ -694,13 +694,14 @@ async function connection() {
 
 /**
  * @param {string} path After `/openapi/v2`, or from the root of the server with `openapi: false`.
- * @param {{ method?: string, body?: Record<string, unknown>, params?: Record<string, string | number | undefined | null>, team?: boolean, openapi?: boolean, timeoutMs?: number }} [options]
+ * @param {{ method?: string, body?: Record<string, unknown>, params?: Record<string, string | number | undefined | null>, team?: boolean, openapi?: boolean, timeoutMs?: number, version?: number }} [options]
  * @returns {Promise<any>} What ONES answers under `data`; an answer of its own otherwise
  */
-async function ones(path, { method = 'GET', body, params = {}, team = true, openapi = true, timeoutMs } = {}) {
+async function ones(path, { method = 'GET', body, params = {}, team = true, openapi = true, timeoutMs, version } = {}) {
   const [where, token] = await Promise.all([site(), readToken()])
   if (!token) throw new Error(NEEDS_TOKEN)
   const id = team ? await teamId() : ''
+  if (version !== undefined) checkConnection(version)
   const extra = query({ ...(id ? { teamID: id } : {}), ...params })
   const address = `${where.server}${openapi ? '/openapi/v2' : ''}${path}${extra ? `${path.includes('?') ? '&' : '?'}${extra}` : ''}`
   /** @type {any} */
@@ -887,7 +888,13 @@ async function remember(project, issues) {
 
 let connectionVersion = 0
 kettu.on('settings.changed', ({ key }) => {
-  if (['server', 'team', 'token'].includes(key)) connectionVersion++
+  if (!['server', 'team', 'token'].includes(key)) return
+  connectionVersion++
+  for (const [frame, state] of uiFrames) {
+    if (state.page !== 'ones') continue
+    state.form = undefined
+    void postChunked(frame, state, 'connection-changed', {}).catch(() => null)
+  }
 })
 /** @param {number} version */
 function checkConnection(version) {
@@ -1548,8 +1555,14 @@ async function typesFor(project, below) {
   const own = below
     ? null
     : await ones(`/project/projects/${project}/creatableIssueTypes`).then(
-        (found) => (Array.isArray(found?.list) && found.list.length ? /** @type {{ id: string; name: string }[]} */ (found.list) : null),
-        () => null,
+        (found) => {
+          if (!Array.isArray(found?.list)) throw new Error(NOT_ONES)
+          return /** @type {{ id: string; name: string }[]} */ (found.list)
+        },
+        error => {
+          if (error.status !== 404) throw error
+          return null
+        },
       )
   return (own ?? (await types())).filter(fits).map((one) => ({ id: String(one.id), name: String(one.name ?? '') }))
 }
@@ -2410,8 +2423,179 @@ async function detailPayload(id, context, locale) {
 
 /**
  * @typedef {{ ticket: string, transitionId: string, transitionName: string, fromStatusId: string, fromStatusName: string, toStatusName: string, intent: 'approve' | 'reject' | 'neutral', comment: string, alsoComment: boolean }} TransitionPreview
- * @typedef {{ generation: number, page: 'ones' | 'issue', projectId?: string, issueId?: string, statusId?: string, url?: string, preview?: TransitionPreview }} UiFrameState
+ * @typedef {{ generation: number, page: 'ones' | 'issue', projectId?: string, issueId?: string, statusId?: string, url?: string, preview?: TransitionPreview, version?: number, request?: number, form?: CreateForm, submitting?: boolean }} UiFrameState
  */
+/** @typedef {{ id: string, name: string }} FormChoice */
+/** @typedef {{ id: string, name: string, kind: string, required: boolean, visible: boolean, initial: any, choices: FormChoice[], unavailable: boolean }} CreateField */
+/** @typedef {{ project: string, kind: string, formID: string, fields: CreateField[], kinds: FormChoice[] }} CreateForm */
+const editors = new Map([
+  ['name', 'title'], ['assign', 'member'], ['watcher', 'members'], ['single_member', 'member'], ['multi_member', 'members'],
+  ['single_option', 'choice'], ['multi_option', 'choices'], ['priority', 'choice'], ['sprint', 'sprint'],
+  ['single_line_text', 'text'], ['text', 'text'], ['multi_line_text', 'lines'], ['rich_desc', 'markdown'], ['richtext', 'markdown'], ['rich_text', 'markdown'],
+  ['date', 'date'], ['due_date', 'date'], ['plan_start_date', 'date'], ['plan_end_date', 'date'],
+  ['integer', 'integer'], ['float', 'float'], ['single_task_link', 'link'], ['multi_task_link', 'links'],
+])
+const formPath = (/** @type {string} */ project, /** @type {string} */ kind) => `/project/projects/${project}/issueTypes/${kind}/createForm`
+
+/** @param {string} id @returns {Promise<FormChoice[]>} */
+async function creationOptions(id) {
+  const choices = new Map()
+  for (;;) {
+    const page = await ones('/openapi/v3alpha/field/options', {
+      openapi: false, method: 'POST', body: { field_uuid: id, include_fields: ['uuid', 'value', 'name'], limit: 100, offset: choices.size },
+    }).catch(error => {
+      if (error.status !== 404) throw error
+      return null
+    })
+    if (page === null) return optionsOf(id)
+    if (!Array.isArray(page)) throw new Error(NOT_ONES)
+    const previous = choices.size
+    for (const item of page) {
+      const name = item.name || item.value
+      if (item.uuid && typeof name === 'string') choices.set(item.uuid, { id: item.uuid, name })
+    }
+    if (page.length < 100) return [...choices.values()]
+    if (previous === choices.size) throw new Error(NOT_ONES)
+  }
+}
+
+/** @param {string} project @param {string} selected @param {string} locale @returns {Promise<CreateForm>} */
+async function creationForm(project, selected, locale) {
+  const kinds = await typesFor(project, false)
+  const kind = selected || (kinds.find(one => /^(task|任务|工作项|item)$/i.test(one.name)) ?? kinds[0])?.id
+  if (!kind || !kinds.some(one => one.id === kind) || !SHORT_ID.test(kind)) throw new Error(locale === 'zh-CN' ? '当前项目没有可用的工作项类型。' : 'No available issue type for this project.')
+  const config = await ones(formPath(project, kind)).catch(error => {
+    if (error.status !== 404) throw error
+    return null
+  })
+  if (config && (config.projectID !== project || config.issueTypeID !== kind || !config.formID)) throw new Error(NOT_ONES)
+  const response = config ? config.fields : await ones('/project/issueFormFields', {
+    method: 'POST', body: { project_uuid: project, issue_type_uuids: [kind] },
+  })
+  const list = Array.isArray(response) ? response : response?.list
+  if (!Array.isArray(list)) throw new Error(NOT_ONES)
+  /** @type {CreateField[]} */
+  const fields = []
+  for (const item of list) {
+    if (config && (item.hasCreatePermission !== true || item.type?.readonly !== false)) continue
+    if (!config && item.readonly) continue
+    const type = config ? item.type.id : item.fieldType
+    if (['project', 'issue_type'].includes(type)) continue
+    if (!config && item.builtIn && ['display_id', 'comment', 'status', 'status_category', 'multi_task_link', 'recorded_manhour', 'remaining_manhour'].includes(type)) continue
+    const editor = editors.get(type) ?? 'unsupported'
+    fields.push({ id: item.id, name: item.name, kind: editor, required: item.id === 'field001' || item.required === true,
+      visible: !config || item.visible === true, initial: config ? item.defaultValue : null, choices: [], unavailable: editor === 'unsupported' })
+  }
+  if (!fields.some(f => f.id === 'field001') || new Set(fields.map(f => f.id)).size !== fields.length) throw new Error(NOT_ONES)
+  if (!config) {
+    const order = ['field001', 'field004', 'field002']
+    const rank = (/** @type {CreateField} */ f) => order.includes(f.id) ? order.indexOf(f.id) : 3
+    fields.sort((a, b) => rank(a) - rank(b))
+  }
+  const [user, directory] = await Promise.all([
+    me(), cached(`form people ${await connection()}`, () => every('/account/users/search', 1000), 60_000).catch(() => members()),
+  ])
+  const people = directory.filter(one => one.name && one.id !== user).map(one => ({ id: one.id, name: String(one.name) }))
+  if (user) people.unshift({ id: user, name: words(locale)('me') })
+  const pending = fields.slice()
+  async function fillChoices() {
+    while (pending.length) {
+      const field = pending.shift()
+      if (!field) return
+      if (field.kind === 'member' || field.kind === 'members') {
+        field.choices = people
+        if (!config && field.id === FIELD.assignee) field.initial = user
+      } else if (field.kind === 'choice' || field.kind === 'choices') {
+        field.choices = await creationOptions(field.id).catch(() => [])
+      } else if (field.kind === 'sprint') {
+        field.choices = (await sprintsOf(project).catch(() => [])).map(one => ({ id: one.id, name: one.name }))
+      } else continue
+      field.unavailable = field.choices.length === 0
+    }
+  }
+  await Promise.all([fillChoices(), fillChoices(), fillChoices(), fillChoices()])
+  return { project, kind, formID: config?.formID || '', fields, kinds }
+}
+
+/** @param {CreateField} field @param {any} raw @returns {Promise<any>} */
+async function encodeCreationValue(field, raw) {
+  const { kind, name, choices } = field
+  const invalid = new Error(`ONES · ${name}`)
+  const many = kind === 'members' || kind === 'choices'
+  if (many ? !Array.isArray(raw) : typeof raw !== 'string') throw invalid
+  if (many) {
+    if (raw.some((/** @type {string} */ id) => !choices.some(one => one.id === id))) throw invalid
+    return [...new Set(raw)]
+  }
+  const text = String(raw).trim()
+  if (!text) return null
+  if (choices.length && !choices.some(one => one.id === text)) throw invalid
+  if (kind === 'date') {
+    const date = dueMs(text)
+    if (!date) throw invalid
+    return date
+  }
+  if (kind === 'integer' || kind === 'float') {
+    if (!/^-?\d+(\.\d{1,5})?$/.test(text)) throw invalid
+    const value = kind === 'float' ? Math.round(Number(text) * 100000) : Number(text)
+    if (!Number.isSafeInteger(value)) throw invalid
+    return value
+  }
+  if (kind === 'link' || kind === 'links') {
+    const ids = []
+    for (const key of text.split(/[\s,，]+/).filter(Boolean)) {
+      if (!LONG_ID.test(key) && !KEY.test(key) && !/^https?:\/\//i.test(key)) throw invalid
+      ids.push((await issueFrom(key)).id)
+    }
+    if (!ids.length || (kind === 'link' && ids.length !== 1)) throw invalid
+    return kind === 'link' ? ids[0] : [...new Set(ids)]
+  }
+  if (kind === 'title' && text.length > 1024) throw invalid
+  return kind === 'markdown' ? toHtml(text) : text
+}
+
+/** @param {CreateForm} form @param {Record<string, any>} input @param {boolean} submit @param {number} version */
+async function prepareCreation(form, input, submit, version) {
+  const values = new Map()
+  for (const [id, raw] of Object.entries(input)) {
+    const field = form.fields.find(one => one.id === id)
+    if (!field || field.unavailable || !field.visible) throw new Error(CONNECTION_CHANGED)
+    values.set(id, await encodeCreationValue(field, raw))
+  }
+  let fields = form.fields
+  if (form.formID) {
+    const result = await ones(formPath(form.project, form.kind) + '/compute', {
+      method: 'POST', version, body: { fieldValues: Array.from(values, ([fieldID, value]) => ({ fieldID, value })) },
+    })
+    if (result?.formID !== form.formID || !Array.isArray(result.fields)) throw new Error(CONNECTION_CHANGED)
+    fields = fields.map(field => {
+      const rule = result.fields.find((/** @type {any} */ one) => one.id === field.id)
+      if (!rule) throw new Error(CONNECTION_CHANGED)
+      return { ...field, visible: rule.visible === true, required: rule.required === true, initial: rule.defaultValue }
+    })
+  }
+  if (!submit) return { fields }
+  const fieldValues = []
+  for (const field of fields) {
+    const id = field.id
+    if (!field.visible) {
+      values.delete(id)
+      continue
+    }
+    const value = values.has(id) ? values.get(id) : field.initial
+    const empty = value == null || value === '' || (Array.isArray(value) && value.length === 0)
+    if (empty && (field.required || id === 'field001')) throw new Error(`ONES · ${field.name}`)
+    if (field.unavailable) continue
+    if (empty && !(form.formID && values.has(id))) continue
+    if (['field001', 'field004', 'field008'].includes(id)) values.set(id, value)
+    else if (values.has(id)) fieldValues.push({ fieldID: id, value })
+  }
+  if (!values.get('field001')) throw new Error(NOT_ONES)
+  return { fields, body: {
+    projectID: form.project, issueTypeID: form.kind, title: values.get('field001'),
+    assignee: values.get('field004'), watchers: values.get('field008') ?? [], fieldValues,
+  } }
+}
 /** @type {Map<string, UiFrameState>} */
 const uiFrames = new Map()
 let previewSeq = 0
@@ -2440,10 +2624,53 @@ async function handleBoardMessage({ frame, state, m, params, context, locale }) 
     await kettu.call('ui.openView', 'issue', { id: m.id.trim() })
     return
   }
-  if (type === 'open-new') {
-    const proj = LONG_ID.test(String(m.project ?? '')) ? String(m.project) : state.projectId ?? ''
-    if (!proj) throw new Error(words(locale)('noProject'))
-    await kettu.call('ui.openView', 'new', { project: proj })
+  if (type === 'form-load' || type === 'form-compute' || type === 'form-submit') {
+    const request = m.request
+    if (!isPositiveInt(request) || request <= (state.request ?? 0) || state.submitting) return
+    state.request = request
+    const project = state.projectId
+    const version = state.version
+    const active = () => uiFrames.get(frame) === state && state.request === request
+    const reply = (/** @type {object} */ data) => send('form-' + request, { request, ...data })
+    let writing = false
+    try {
+      if (!project || version === undefined || m.project !== project || !LONG_ID.test(project)) throw new Error(CONNECTION_CHANGED)
+      checkConnection(version)
+      if (type === 'form-load') {
+        state.form = undefined
+        const form = await creationForm(project, String(m.kind ?? ''), locale)
+        checkConnection(version)
+        if (!active()) return
+        state.form = form
+        await reply({ form })
+        return
+      }
+      const form = state.form
+      if (!form || form.kind !== m.kind || form.project !== project) throw new Error(CONNECTION_CHANGED)
+      state.submitting = type === 'form-submit'
+      const { body, fields } = await prepareCreation(form, m.values, state.submitting, version)
+      checkConnection(version)
+      if (!active()) return
+      state.form = { ...form, fields }
+      if (!body) {
+        await reply({ fields })
+        return
+      }
+      writing = true
+      const made = await ones('/project/issues', { method: 'POST', body, version })
+      if (!made?.id) throw new Error(NOT_ONES)
+      state.form = undefined
+      for (const key of cache.keys()) if (key.startsWith('list ')) cache.delete(key)
+      await reply({ created: true })
+      await changed()
+    } catch (error) {
+      const status = Number(/** @type {any} */ (error)?.status)
+      const uncertain = writing && (!status || status >= 500)
+      if (uncertain) state.form = undefined
+      if (active()) await reply({ error: said(error, locale), uncertain, expired: version !== connectionVersion })
+    } finally {
+      if (active()) state.submitting = false
+    }
     return
   }
   if (type === 'open-native') {
@@ -2486,6 +2713,7 @@ async function handleBoardMessage({ frame, state, m, params, context, locale }) 
       await savePick(project, context)
     }
     const reqProj = m.project === '' || LONG_ID.test(project) ? project : params.project
+    state.version = connectionVersion
     const data = await boardPayload({ projectId: reqProj, context, locale })
     state.projectId = data.configured ? data.project?.id : undefined
     state.url = data.configured ? data.webUrl : undefined

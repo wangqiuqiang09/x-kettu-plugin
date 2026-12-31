@@ -125,6 +125,26 @@
         </aside>
       </div>
     </div>
+    <dialog id="creator" aria-labelledby="create-heading">
+      <form id="create-form">
+        <div class="bar create-head">
+          <strong id="create-heading" class="grow"></strong>
+          <button type="button" id="create-close">×</button>
+        </div>
+        <div class="create-scroll">
+          <label id="kind-label" for="create-kind"></label>
+          <select id="create-kind"></select>
+          <div id="create-hint" class="muted"></div>
+          <div id="create-fields"></div>
+        </div>
+        <div class="bar create-foot">
+          <span id="create-status" role="status"></span>
+          <button type="button" id="create-retry" hidden></button>
+          <button type="button" id="create-hide"></button>
+          <button type="submit" id="create-submit" class="primary" disabled></button>
+        </div>
+      </form>
+    </dialog>
     <script type="module" src="./navigation.js"></script>
   </body>
 </html>

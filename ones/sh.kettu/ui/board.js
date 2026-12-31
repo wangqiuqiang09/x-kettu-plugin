@@ -1,4 +1,5 @@
 'use strict'
+import { openCreator, receiveForm, resetCreator } from './creator.js'
 let zh = true
 const tr = (cn, en) => (zh ? cn : en)
 const $ = (sel) => document.querySelector(sel)
@@ -22,6 +23,7 @@ let sortBy = 'updated'
 let serverSearch = null
 let searching = false
 let current
+let created = false
 
 const send = (type, args) => navigation.send(type, args)
 
@@ -366,12 +368,24 @@ function renderList() {
   listEl.append(box)
 }
 export function receive(event, value) {
+  if (event === 'connection-changed') {
+    load({ project: '' }, 'load')
+    return
+  }
+  if (event.startsWith('form-')) {
+    if (receiveForm(value)) {
+      created = true
+      load(snapshot(), 'load')
+    }
+    return
+  }
   if (event === 'board') {
     state = value
     $('#loading').hidden = true
     $('#native').disabled = false
     $('#web').disabled = false
-    $('#notice').textContent = ''
+    $('#notice').textContent = created ? tr('已创建工作项', 'Work item created') : ''
+    created = false
     searching = false
     serverSearch = null
     $('#clear-search').hidden = true
@@ -445,6 +459,7 @@ export function load(entry, type) {
     $('#list').scrollTop = 0
     return
   }
+  resetCreator()
   state = null
   $('#tabs').replaceChildren()
   $('#list').replaceChildren()
@@ -465,7 +480,7 @@ export function load(entry, type) {
 $('#reload').onclick = () => load(snapshot(), 'load')
 $('#native').onclick = () => send('open-native', state?.project?.id ? { project: state.project.id } : {})
 $('#web').onclick = () => send('open-web')
-$('#new-btn').onclick = () => state?.project?.id && send('open-new', { project: state.project.id })
+$('#new-btn').onclick = () => state?.project?.id && openCreator(state.project, send, tr)
 $('#project').onchange = (e) => {
   const id = e.target.value
   if (!id) return
